@@ -154,18 +154,36 @@ test('shared DSH host contracts are peers instead of ordinary dependencies', () 
   }
 });
 
-test('package manifest pins the verified npm latest baseline without claiming other prereleases', () => {
+test('package manifest pins ONE host baseline across every section', () => {
+  // The invariant is not "equals 0.2.1-rc.X" — writing a literal here means every
+  // host bump has to edit a test, and the realistic failure is a HALF bump (peer
+  // moved, dev left behind) which resolves to a tree that cannot install:
+  //   ERESOLVE: peer @deepseek-ai/dsh-llm@rc.5 from dsh-agent@rc.5
+  //             found @deepseek-ai/dsh-agent@rc.2
+  // So assert consistency, not a number: one baseline, every section, no ranges.
   const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
-  for (const section of ['dependencies', 'devDependencies']) {
+  const pins = new Map();
+  for (const section of ['peerDependencies', 'devDependencies']) {
     for (const [packageName, version] of Object.entries(manifest[section] ?? {})) {
-      if (packageName.startsWith('@deepseek-ai/dsh-')) assert.equal(version, '0.2.1-rc.2', `${section}.${packageName}`);
+      if (!packageName.startsWith('@deepseek-ai/dsh-')) continue;
+      pins.set(`${section}.${packageName}`, version);
     }
   }
+  assert.ok(pins.size >= 15, `expected the dsh host packages to be pinned, saw ${pins.size}`);
+  const baselines = new Set(pins.values());
+  assert.equal(baselines.size, 1,
+    `every @deepseek-ai/dsh-* must pin one baseline, saw ${[...baselines].join(' / ')}: `
+    + [...pins].filter(([, version]) => version !== [...baselines][0]).map(([key]) => key).join(', '));
+  const [baseline] = [...baselines];
+  assert.match(baseline, /^\d+\.\d+\.\d+(-[0-9a-z.]+)?$/, 'an exact version, never a range: a range silently accepts an untested host');
+
+  // These five are the peer contract the host enforces before it will load us.
   for (const name of ['agent', 'agent-preset-registry', 'session', 'session-title', 'llm']) {
-    assert.equal(manifest.peerDependencies[`@deepseek-ai/dsh-${name}`], '0.2.1-rc.2');
-    assert.equal(manifest.dependencies[`@deepseek-ai/dsh-${name}`], undefined);
+    assert.equal(manifest.peerDependencies[`@deepseek-ai/dsh-${name}`], baseline);
+    assert.equal(manifest.dependencies[`@deepseek-ai/dsh-${name}`], undefined, 'a bundled copy would shadow the host');
   }
   assert.equal(manifest.devDependencies['@deepseek-ai/cordis'], '4.0.5');
+  assert.equal(manifest.peerDependencies['@deepseek-ai/cordis'], '~4.0.5');
 });
 
 test('package.json and package-lock.json carry the same release version', () => {

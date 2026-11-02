@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.9.3 — 2026-11-02
+
+Host baseline moved to DSH **0.2.1-rc.5**. The 0.9.2 tarball was refused by the
+rc.5 runtime (`skipping profile bundle "dsh-dot-mcp": incompatible ...`) purely
+because of the exact pins — the code was already source-compatible, which the
+release lane now proves by booting rc.5 for real.
+
+### Changed
+- Every `@deepseek-ai/dsh-*` pin (peer + dev, 18 entries) moves `0.2.1-rc.2` →
+  `0.2.1-rc.5`. Cordis `4.0.5` and schemastery `~3.18.5` are unchanged upstream.
+- The pin test no longer hardcodes a version. It asserts the invariant that
+  actually matters — **one baseline across every section, an exact version, never
+  a range**, plus `dependencies` never shadowing the host. A literal there means
+  every host bump edits a test, and the realistic failure is a *half* bump, which
+  resolves to a tree that cannot install:
+  `ERESOLVE: peer @deepseek-ai/dsh-llm@rc.5 from dsh-agent@rc.5 / found dsh-agent@rc.2`.
+
+### Fixed
+- **`build:server` no longer writes a build stamp.** 0.9.2 moved the stamp to the
+  end of `npm run build` but left the intermediate one in place, so
+  `build:server` alone still produced a stamp describing 32 files — a tree in which
+  `lib/client.js` had just been deleted and never rebuilt. A stamp now exists only
+  for a complete build, so `stamp_matches` can only ever be evidence about a real
+  artifact.
+
+### Verified
+- `tsc --noEmit` clean on rc.5 with no source changes (the API surface we use did
+  not move between rc.2 and rc.5).
+- 328 unit tests green; release lane green — `PACKED_RELEASE_OK dsh-dot-mcp@0.9.3:
+  73 files; DSH 0.2.1-rc.5`, including the real-host lane (explicit setup, V3 read,
+  cold resume, question/approval, teardown) and the CLI lane.
+
 ## 0.9.2 — 2026-10-27
 
 One artifact, one identity, one algorithm — plus a probe whose verdict is an
@@ -16,8 +48,7 @@ assertion rather than a self-report.
 - **The stamp never covered the shipped artifact.** `npm run build` stamped inside
   `build:server`, before esbuild wrote `lib/client.js` — so the hash described a
   tree that never existed on disk, and the browser bundle was covered by nothing.
-  The stamp now runs last and includes it; `build:server` alone no longer produces a
-  stamp, and that is deliberate (it also deletes `lib/client.js`).
+  The stamp now runs last and includes it.
 - **Three incompatible 16-hex hashes existed for the same bytes** (stamp-with-bundle,
   stamp-without-bundle, and a proposed third scheme). `scripts/write-buildmeta.mjs`
   and the runtime now both call `fingerprint()` from `src/code-identity.ts`; a unit
