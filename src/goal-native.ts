@@ -244,55 +244,6 @@ export function nativeClear(
   }
 }
 
-/** Phases that end a goal wait loop. */
-const WAIT_TERMINAL_PHASES: readonly NativeGoalPhase[] = ['paused', 'blocked', 'complete'];
-
-/**
- * Bounded wait on the native goal surface. Terminals: goal cleared (gone),
- * or durable phase paused/blocked/complete. Polling because the host's
- * scoped `goal/changed` event requires agent-scope dispatch; a 250 ms poll
- * is well under the wait quanta and keeps this surface dependency-free.
- */
-export const WAIT_POLL_MS = 250;
-
-export async function nativeWait(
-  ctx: GoalHostContext,
-  sessionId: string,
-  seconds: number,
-  now: () => number,
-  sleep: (ms: number) => Promise<void>,
-): Promise<{ outcome: 'ended' | 'no_goal' | 'timeout'; goal?: HostGoalView; waited_ms: number }> {
-  const started = now();
-  const deadline = started + seconds * 1000;
-  let view = nativeGet(ctx, sessionId);
-  while (true) {
-    if (view === undefined) {
-      return { outcome: 'no_goal', waited_ms: now() - started };
-    }
-    if (WAIT_TERMINAL_PHASES.includes(view.phase)) {
-      return { outcome: 'ended', goal: view, waited_ms: now() - started };
-    }
-    const remaining = deadline - now();
-    if (remaining <= 0) {
-      return { outcome: 'timeout', goal: view, waited_ms: now() - started };
-    }
-    await sleep(Math.min(WAIT_POLL_MS, remaining));
-    view = nativeGet(ctx, sessionId);
-  }
-}
-
-// ── wait/start tool contract constants ──────────────────────────────────────
-
-export const DEFAULT_WAIT_SECONDS = 25;
-const MIN_WAIT_SECONDS = 1;
-export const MAX_WAIT_SECONDS = 30;
-
-/** Clamp a client wait_seconds to the tool's bounded window. */
-export function clampWaitSeconds(value: number | undefined): number {
-  if (value === undefined || Number.isNaN(value)) return DEFAULT_WAIT_SECONDS;
-  return Math.min(MAX_WAIT_SECONDS, Math.max(MIN_WAIT_SECONDS, Math.floor(value)));
-}
-
 /** Short human title derived from the goal text for session headers. */
 export function titleFromGoal(goal: string): string {
   const line = goal.trim().split('\n')[0] ?? '';
@@ -315,30 +266,6 @@ export interface GoalStartResult {
   checkpoint_revision?: number;
 }
 
-/** Wire output of dsh_wait_goal / dsh_wait_until_action_required. */
-export interface GoalWaitResult {
-  session_id: string;
-  status: string;
-  waited_ms: number;
-  wait_seconds: number;
-  goal?: NativeGoalWire;
-  goal_outcome?: 'ended' | 'no_goal' | 'timeout' | 'action_required';
-  continuation_required: boolean;
-  next_tool_call?: { tool: string; arguments: Record<string, unknown> };
-  approval?: { approval_id: string; tool_name: string; reason?: string };
-  question?: { question_id: string };
-  progress_delta?: unknown;
-  cleanup_warning?: string;
-  /** Server-side clock marker of this snapshot (P1-04 liveness proof). */
-  heartbeat_at?: string;
-  /**
-   * Cursor health for client-driven since_seq (P1-04): expired=true when the
-   * requested seq fell out of the retention window; oldest_seq is the first
-   * sequence still answerable.
-   */
-  cursor?: { expired: boolean; oldest_seq?: number };
-}
-
 /** Shape a start/update result with the established loop contract. */
 export function mapGoalStartNative(
   sessionId: string,
@@ -356,7 +283,7 @@ export function mapGoalStartNative(
     continuation_required: running,
     ...(running === false
       ? {}
-      : { next_tool_call: { tool: 'dsh_wait_goal', arguments: { session_id: sessionId, wait_seconds: DEFAULT_WAIT_SECONDS } } }),
+      : { next_tool_call: { tool: 'dsh_get_task_status', arguments: { session_id: sessionId } } }),
     ...(extras?.existing_goal_reused === true ? { existing_goal_reused: true } : {}),
     ...(extras?.revision_unchanged === true ? { revision_unchanged: true } : {}),
   };

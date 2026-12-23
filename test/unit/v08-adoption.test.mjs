@@ -257,18 +257,3 @@ test('v0.8 P1-02 + E02: list filters work; rows always carry explicit markers', 
   );
 });
 
-test('v0.8 P1-04: wait results carry heartbeat and explicit cursor expiry', async () => {
-  const { bridge, agents } = makeStateful(undefined);
-  const view = await bridge.createSession('ws-1', 'cursor');
-  const agent = agents.get(view.session_id);
-  agent.session.events.push(
-    ev('assistant/message', { turn: 1, message: { role: 'user', content: [{ type: 'text', text: 'u' }] } }, 5),
-    ev('turn/end', { turn: 1, reason: { kind: 'completed' } }, 6),
-  );
-  const waited = await bridge.waitGoal(view.session_id, 1, 3); // since_seq below oldest buffered event seq 5
-  assert.ok(waited.heartbeat_at.includes('T'));
-  assert.equal(waited.cursor?.expired, true);
-  assert.equal(waited.cursor?.oldest_seq, 5);
-  const fresh = await bridge.waitGoal(view.session_id, 1, 6);
-  assert.equal(fresh.cursor, undefined, 'an in-window cursor reports no expiry');
-});

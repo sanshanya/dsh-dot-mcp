@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.3.0 — 2026-12-23
+
+Tool-surface diet, part two: 19 → **17** doors. The two wait doors are gone —
+a wait tool is a convenience loop over status reads, and the caller can do that
+polling itself.
+
+### Removed — the two wait doors
+- `dsh_wait_goal` and `dsh_wait_until_action_required`: every field they returned
+  is already in `dsh_get_task_status` (`status`, `waiting`, `goal.phase`,
+  `next.recommendation: wait | approve | answer | send_message | done`,
+  `next.waiting_on: ... | approval | question | agent | goal_round`). Polling
+  that door replaces both, with no lost capability.
+- Deleted with them: `src/waits.ts` (173 lines) and `src/session-delta.ts` (209
+  lines), the `WaitHost` seam, the per-session poll cursors, `progress_delta`,
+  `since_seq`, `heartbeat_at`, `goal_outcome`, and `nativeWait` in
+  `goal-native.ts`; `bridge.ts` loses its two wait methods, the clock hooks and
+  the wait-plane field.
+- `mapGoalStartNative`'s `next_tool_call` now points at `{ tool:
+  'dsh_get_task_status', arguments: { session_id } }` (was `dsh_wait_goal`);
+  `continuation_required` still says an armed goal is driving rounds.
+- Descriptions: `get_task_status` says `next.recommendation`; `start_goal` /
+  `update_goal` say to poll status instead of naming a wait door.
+- Surface: 19 → 17 = **15 core** (both waits were core) + 2 full-only
+  diagnostics. `core` payload 13,074 → **11,459** chars (≈3.2k tokens),
+  `full` 14,144 → **12,529** (≈3.5k); budget fixture `core.tools` 15 /
+  `maxTotal` 11,700, `full.tools` 17 / `maxTotal` 12,800.
+- Annotations: 8 readers (was 10), 5 additive writes, 2 idempotent stops, 2
+  all-default doors.
+- Tests: the wait-specific suites and cursor/delta assertions are deleted with
+  the machinery; 317 → **298** (all green). `scripts/golden-e2e.mjs` polls
+  `dsh_get_task_status` (`settle`) instead of the wait doors.
+- Docs: README (15 served / 17 available), ARCHITECTURE (wire contract 17,
+  module table and state table without wait/cursors), frozen wire 19 → 17.
+
 ## 1.2.0 — 2026-12-23
 
 Tool-surface diet: 24 → **19** doors. Five of the seven `full`-only doors were

@@ -37,8 +37,6 @@ export const FROZEN_TOOL_NAMES = [
   'dsh_tool_call',
   'dsh_tools',
   'dsh_update_goal',
-  'dsh_wait_goal',
-  'dsh_wait_until_action_required',
 ];
 
 /**
@@ -62,8 +60,6 @@ export const CORE_TOOL_NAMES = [
   'dsh_tool_call',
   'dsh_tools',
   'dsh_update_goal',
-  'dsh_wait_goal',
-  'dsh_wait_until_action_required',
 ];
 
 /**

@@ -3,8 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeGoalsService } from '../helpers/native-goals.mjs';
 import {
-  nativeGet, nativeCreate, nativeEdit, nativePause, nativeResume, nativeClear, nativeWait,
-  requireAgent, clampWaitSeconds, titleFromGoal,
+  nativeGet, nativeCreate, nativeEdit, nativePause, nativeResume, nativeClear,
+  requireAgent, titleFromGoal,
 } from '../../lib/goal-native.js';
 
 const agent = (id = 's1', status = 'running') => ({ id, status });
@@ -96,41 +96,6 @@ test('goal 轮预算耗尽后 resume 被宿主拒绝（GOAL_INVALID_TRANSITION�
   nativeResume(ctx, 's1'); // Re-arm a recovered goal; no round is admitted by resume itself.
   goals.__setPhase(agent('s1'), 'blocked', { roundsStarted: 1 });
   assert.throws(() => nativeResume(ctx, 's1'), (error) => error.code === 'GOAL_INVALID_TRANSITION');
-});
-
-test('nativeWait 在相位转终时立即返回 ended', async () => {
-  const goals = makeGoalsService();
-  const ctx = fakeCtx(goals);
-  nativeCreate(ctx, 's1', { objective: 'one' });
-
-  let now = 0;
-  const sleep = async (ms) => { now += ms; goals.__setPhase(agent('s1'), 'complete'); };
-  const wait = await nativeWait(ctx, 's1', 5, () => now, sleep);
-  assert.equal(wait.outcome, 'ended');
-  assert.ok(wait.waited_ms < 5000, 'wait 提前脱身而非耗尽窗口');
-});
-
-test('nativeWait 超窗口 = timeout；无 goal = no_goal', async () => {
-  const goals = makeGoalsService();
-  const ctx = fakeCtx(goals);
-  nativeCreate(ctx, 's1', { objective: 'one' });
-
-  let now = 0;
-  const sleep = async (ms) => { now += ms; };
-  const timeout = await nativeWait(ctx, 's1', 2, () => now, sleep);
-  assert.equal(timeout.outcome, 'timeout');
-  assert.ok(timeout.waited_ms >= 2000);
-  assert.equal(timeout.goal?.phase, 'active');
-
-  const missing = await nativeWait(ctx, 'ghost', 2, () => now, sleep);
-  assert.equal(missing.outcome, 'no_goal');
-});
-
-test('clampWaitSeconds 将任意值收进 [1, MAX]', () => {
-  assert.equal(clampWaitSeconds(0), 1);
-  assert.equal(clampWaitSeconds(25), 25);
-  assert.equal(clampWaitSeconds(999), 30);
-  assert.equal(clampWaitSeconds(undefined), 25);
 });
 
 test('titleFromGoal 写 sessiion 名也落到首行短句', () => {

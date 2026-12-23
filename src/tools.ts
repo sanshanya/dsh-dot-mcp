@@ -149,7 +149,7 @@ export function registerBridgeTools(server: McpServer, bridge: Bridge, surface: 
   door('dsh_get_task_status', 'Task status of one session', READ,
     'Session status, pending inbox, waiting approvals/questions with ids, todos and goal phase. ' +
     'completed describes the LAST TURN only; goal progress is goal.phase. detail=session adds ' +
-    'title, workspace and messages. Prefer dsh_wait_goal for supervised goals.',
+    'title, workspace and messages. next.recommendation says what to do next.',
     z.object({
       session_id: z.string().min(1),
       detail: z.enum(['status', 'session']).optional()
@@ -205,18 +205,6 @@ export function registerBridgeTools(server: McpServer, bridge: Bridge, surface: 
     async (args) =>
       bridge.approve(args.session_id, args.approval_id, args.decision));
 
-  door('dsh_wait_until_action_required', 'Long wait on a session', READ,
-    'Long wait (default 120s, max 300s) returning as soon as the session leaves running/queued — ' +
-    'a parked approval/question, a terminal end, or an idle finish.',
-    z.object({
-      session_id: z.string().min(1),
-      wait_seconds: z.number().int().min(1).max(300).optional().describe('Max seconds to wait (default 120)'),
-      since_seq: z.number().int().min(0).optional()
-        .describe('Client-held cursor: resume progress_delta from this seq'),
-    }),
-    async (args) =>
-      bridge.waitUntilActionRequired(args.session_id, args.wait_seconds, args.since_seq));
-
   door('dsh_credential_status', 'Provider credentials, plaintext', READ,
     'Provider credentials including plaintext secrets. No redaction: whoever connects can read ' +
     'what the bridge can read.',
@@ -225,7 +213,7 @@ export function registerBridgeTools(server: McpServer, bridge: Bridge, surface: 
 
   door('dsh_start_goal', 'Start a DSH goal', ADD,
     'Create AND arm a native goal: rounds run until complete, blocked, paused or the budget ' +
-    'ends. Call dsh_wait_goal immediately after — do not end the turn early.',
+    'ends. Then poll dsh_get_task_status; next.recommendation says what the goal needs.',
     z.object({
       workspace: z.string().min(1).describe('Workspace id, path or title'),
       goal: z.string().min(1).max(20000).describe('Completion objective'),
@@ -243,7 +231,7 @@ export function registerBridgeTools(server: McpServer, bridge: Bridge, surface: 
 
   door('dsh_update_goal', 'Revise, pause, or resume a DSH goal', ADD,
     'Update an EXISTING goal: revise edits objective/rounds, pause parks it, resume re-arms. ' +
-    'Revision-checked via expected_revision. Then call dsh_wait_goal if it re-arms.',
+    'Revision-checked via expected_revision. Then poll dsh_get_task_status if it re-arms.',
     z.object({
       session_id: z.string().min(1).describe('Existing DSH session that already has a goal'),
       action: z.enum(['revise', 'pause', 'resume']).optional()
@@ -254,18 +242,6 @@ export function registerBridgeTools(server: McpServer, bridge: Bridge, surface: 
       request_id: z.string().min(1).max(200).optional(),
     }),
     async (args) => bridge.updateGoal(args));
-
-  door('dsh_wait_goal', 'Wait on a supervised DSH goal', READ,
-    'Bounded long-poll of one goal (25s, max 30s). While continuation_required is true call it ' +
-    'again in this turn; a parked approval or question stops the loop. Never auto-approve.',
-    z.object({
-      session_id: z.string().min(1),
-      wait_seconds: z.number().int().min(1).max(30).optional().describe('Max seconds to wait (default 25)'),
-      since_seq: z.number().int().min(0).optional()
-        .describe('Client-held cursor: resume progress_delta from this seq'),
-    }),
-    async (args) =>
-      bridge.waitGoal(args.session_id, args.wait_seconds, args.since_seq));
 
   door('dsh_stop_goal', 'Stop a supervised DSH goal', STOP,
     'Stop or interrupt a supervised goal. Idempotent; fails closed any parked approval or ' +

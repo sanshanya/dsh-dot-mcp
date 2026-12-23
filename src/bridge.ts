@@ -37,7 +37,6 @@ import {
   type LoadedView,
   type SessionSummary,
 } from './session-read.js';
-import { WaitPlane } from './waits.js';
 export type { SessionSummary } from './session-read.js';
 import {
   assistantTextForTurn,
@@ -70,7 +69,6 @@ import {
   nativeResume,
   titleFromGoal,
   type GoalStartResult,
-  type GoalWaitResult,
   type NativeGoalWire,
   type GoalHostContext,
 } from './goal-native.js';
@@ -312,8 +310,6 @@ export class Bridge {
   /** Sessions created through this bridge (approval answering scope). */
   private readonly managed = new Set<string>();
   private readonly relays: AskRelay;
-  /** The wait plane: both long-poll verbs plus their per-session poll cursors. */
-  private readonly waits: WaitPlane;
   private started = false;
   private readonly goalRequests = new RequestIdMap();
   private readonly messageRequests = new RequestIdMap();
@@ -330,10 +326,6 @@ export class Bridge {
 
   readonly workspaceGuard = new WorkspaceConcurrencyGuard();
 
-  /** Test hooks for bounded wait loops. */
-  now: () => number = () => Date.now();
-  sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
   constructor(ctx: Context, cfg: ResolvedBridgeConfig, log: BridgeLogger) {
     this.ctx = ctx;
     this.cfg = cfg;
@@ -344,18 +336,6 @@ export class Bridge {
       autoApproveEscalations: () => liveValue(this.cfg.autoApproveEscalations) === true,
     }, log);
 
-    // The wait plane reads the facade through this seam; `now`/`sleep` are read
-    // dynamically so the unit tests can replace them on the bridge instance.
-    this.waits = new WaitPlane({
-      adopt: (sessionId) => this.adopt(sessionId),
-      loadView: (sessionId) => this.loadView(sessionId),
-      statusOf: (sessionId, view) => this.statusOf(sessionId, view),
-      waitingFor: (sessionId, events) => this.relays.waitingFor(sessionId, events),
-      goalHost: () => this.goalHost(),
-      releaseWorkspaceIfTerminal: (sessionId, status) => this.releaseWorkspaceIfTerminal(sessionId, status),
-      now: () => this.now(),
-      sleep: (ms) => this.sleep(ms),
-    });
     const home = typeof cfg.dshHome === 'string' && cfg.dshHome !== '' ? cfg.dshHome : undefined;
     this.requestIdStore = new RequestIdStore(home, (message) => this.log.warn(message));
     this.goalRequests.restore(this.requestIdStore.load());
@@ -1570,10 +1550,6 @@ export class Bridge {
     });
   }
 
-  async waitUntilActionRequired(sessionId: string, waitSeconds = 120, sinceSeq?: number): Promise<GoalWaitResult> {
-    return this.waits.untilActionRequired(sessionId, waitSeconds, sinceSeq);
-  }
-
   async getStructuredResult(sessionId: string): Promise<ResultSchema> {
     this.adopt(sessionId);
     return this.structuredResultOf(sessionId, await this.loadView(sessionId));
@@ -1785,10 +1761,6 @@ export class Bridge {
         });
       }));
     return shared ? { ...value, existing_goal_reused: true, revision_unchanged: true } : value;
-  }
-
-  async waitGoal(sessionId: string, waitSeconds?: number, sinceSeq?: number): Promise<GoalWaitResult> {
-    return this.waits.goal(sessionId, waitSeconds, sinceSeq);
   }
 
   async stopGoal(sessionId: string): Promise<{

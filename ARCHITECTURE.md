@@ -13,14 +13,14 @@ disagree, the code is right (the last section says what that cost once).
 ## Shape
 
 ```
-MCP clients ────── 17 core / 19 full ──▶ mcp.ts        the server object (19)
+MCP clients ────── 15 core / 17 full ──▶ mcp.ts        the server object (17)
                                           │
                                           ▼
-                                       tools.ts       the 19 declarations + zod
+                                       tools.ts       the 17 declarations + zod
                                           │  safe() from mcp-result.ts (47)
                                           ▼
                                      bridge.ts        the facade the tools map onto:
-                                     (1372)           sessions · views · results · native goals
+                                     (1978)           sessions · views · results · native goals
                                           │           · workspace boundary · request ids
         ┌──────────────┬──────────────────┼───────────────────┬────────────────────┐
         ▼              ▼                  ▼                   ▼                    ▼
@@ -29,14 +29,9 @@ MCP clients ────── 17 core / 19 full ──▶ mcp.ts        the ser
   native goal     park + report    fold the event      goal/turn summary +      one mutable
   mapping         approvals &      log into facts      evidence ids/             session per
   (ctx.goals)     questions        (pure)              tests/commits         workspace + queue
-        │              │                  ▲                   │                    │
-        │              │        session-delta.ts        result-remote.ts         │
-        │              │        (209) since_seq slices  (220) per-domain remote   │
-        │              │                  ▲             proof: git/npm/ gh       │
-        ▼              ▼                                                           │
-   waits.ts (173)       │                                                          │
-   both long-poll       │                  │                   │                    │
-   loops + cursors      ▼                  ▼                   ▼                    ▼
+        │              │                                      │                    │
+        │              │                  │                   │                    │
+        │              │                  ▼                   ▼                    ▼
    ────────────────────────────────────────────────────────────────────────────────────
    errors.ts (32) the wire error vocabulary · session-read.ts (149) the list/view rows
    status.ts (112) · config.ts (157) · http.ts (170) · log.ts (72) · request-id.ts (88)
@@ -60,15 +55,14 @@ copy).
 
 | Module | Owns | Depends on |
 | --- | --- | --- |
-| `tools.ts` | the 19 tool declarations, their zod schemas, and the one Bridge verb each maps onto. One table split by surface (`core` 17 / `full` 19), no state: the wire contract's source side | `bridge`, `mcp-result`, `shared/surface` |
+| `tools.ts` | the 17 tool declarations, their zod schemas, and the one Bridge verb each maps onto. One table split by surface (`core` 15 / `full` 17), no state: the wire contract's source side | `bridge`, `mcp-result`, `shared/surface` |
 | `mcp-result.ts` | the MCP result convention: one JSON text block per success, `{error:{code,message}}` + `isError` per failure | `errors` |
 | `mcp.ts` | the `McpServer` object ChatGPT connects to; no declarations, no handlers | `tools`, `version` |
-| `bridge.ts` | the facade: session lifecycle, status/result views, the native-goal verbs, the workspace boundary, request-id replay, and the four thin forwarders (two wait verbs to the wait plane, `dsh_approve`/`dsh_answer_question` to the relay) | everything below |
+| `bridge.ts` | the facade: session lifecycle, status/result views, the native-goal verbs, the workspace boundary, request-id replay, and the two thin forwarders `dsh_approve`/`dsh_answer_question` to the relay | everything below |
 | `ask-relay.ts` | the human-in-the-loop plane: parking, the two reporting lanes, approval decisions, per-question answers, fail-closed settling, and the log mining that feeds both lanes | `errors`, `session-facts`, `log` |
 | `session-read.ts` | the read plane's rows (`LoadedView` included): the list-summary shape, pending counts, row status, the three title sources (live service, cold log fold, zero-I/O cache hint), ISO/truncation | `status`, `dsh-session-title` |
-| `goal-native.ts` | the structural mirror of `ctx.goals` (get/create/edit/pause/resume/clear), the wire shape `NativeGoalWire`, host-error → bridge-code translation, the wait primitive, the loop-contract constants | `errors` |
-| `session-facts.ts` | event folding plus one shared full-output tool outcome used by facts, last-turn calls and both progress projections | `command-classify` |
-| `session-delta.ts` | the poll-cursor map and the two delta modes (shared-baseline vs caller cursor); the *policy* of when a cursor moves lives in `waits.ts` | `session-facts`, `command-classify` |
+| `goal-native.ts` | the structural mirror of `ctx.goals` (get/create/edit/pause/resume/clear), the wire shape `NativeGoalWire`, host-error → bridge-code translation, the loop-contract constants | `errors` |
+| `session-facts.ts` | event folding plus one shared full-output tool outcome used by facts, last-turn calls and the result schema | `command-classify` |
 | `result-schema.ts` | current-goal/latest-turn summaries; latest-started test counts, authoritative pack outputs and stable terminal checkpoints; the `ResultSchema` shape | `status`, `session-facts`, `goal-native`, `result-remote`, `result-scope`, `paths` |
 | `result-remote.ts` | per-domain remote proof — one scanner each for git pushes, npm publishes and gh releases, with config-change/pending invalidation binding URL, registry, directory and tag to the evidence | `command-classify`, `session-facts`, `paths` |
 | `result-scope.ts` | pure durable create-ID boundaries shared by the facade's evidence IDs and the schema; no goal means latest-turn scope | `goal-native`, `session-facts` (types) |
@@ -82,24 +76,22 @@ copy).
 | `request-id-store.ts` | the goal map's disk sidecar: JSON document, atomic tmp+rename, 0600, best-effort | `request-id` (type) |
 | `message-receipts.ts` | delivery receipts for send_message request ids: persisted ledger, 256-row/64KB retention, honest 'evicted' framing | (fs only) |
 | `errors.ts` | the wire error vocabulary: `BridgeError` (code + optional details) and its goal-flavoured subclass. A leaf, so any module may raise a coded failure without depending on the facade | — |
-| `waits.ts` | the wait plane: both long-poll loops, the snapshot they answer from (`goal_outcome`, `progress_delta`, the loop contract), the parked-ask-wins rule, and the per-session poll cursors | `goal-native`, `session-delta`, `session-facts`, `ask-relay` (type), `session-read` (type), `status` |
 | `paths.ts`, `config.ts`, `log.ts`, `version.ts` | path identity/containment, config schema+resolution, the process log, the version read from `package.json` | — |
 
-No cycles: `bridge` is the only hub (18 internal modules in), and only `index`
-imports it at runtime (`tools.ts` and `mcp.ts` take the type only). The two new
-leaves point inward and never back: `errors.ts` imports nothing, and `waits.ts`
-reaches the facade only through the `WaitHost` seam the facade implements — the
-same shape as the relay's `RelayHost`.
+No cycles: `bridge` is the only hub, and only `index` imports it at runtime
+(`tools.ts` and `mcp.ts` take the type only). `errors.ts` is a leaf and imports
+nothing.
+
+1.3.0 deleted the wait plane (`waits.ts`, `session-delta.ts`, the `WaitHost`
+seam and the per-session poll cursors): the caller polls `dsh_get_task_status`
+itself, and `next.recommendation` says whether to wait, approve, answer or stop.
 
 Splitting rule this tree follows: **a module owns one plane**. The relay is its
 own module because both golden-E2E defect classes landed in the seam where its
 state lived in one file and the log mining that fed it lived in another. The
-declaration table, the read rows, the error vocabulary and the wait plane were
-cut for the same reason at one remove: a wire change, a row-shape change, an
-error code and a long-poll verdict each have one owner now. The wait plane in
-particular used to sit *between* the goal verbs that arm goals — the loops and
-the cursors they advance are one subject, and the rule that a parked ask wins
-over the native phase verdict is now stated where the verdict is computed.
+declaration table, the read rows and the error vocabulary were cut for the same
+reason at one remove: a wire change, a row-shape change and an error code each
+have one owner now.
 
 ### What a change costs (measured)
 
@@ -119,7 +111,6 @@ python3 <context-governor>/scripts/context_tracker.py --repo . explain --file sr
 | MCP result envelope | `src/mcp.ts` — 64.9K | `src/mcp-result.ts` — 1.2K | **−98%** |
 | the error vocabulary | `src/goal-native.ts` — 4.9K | `src/errors.ts` — 0.4K | **−91%** |
 | list/view row shape | `src/mcp.ts` — 64.9K | `src/session-read.ts` — 3.4K | **−95%** |
-| the wait plane | `src/bridge.ts` — 60.6K | `src/waits.ts` — 30.2K | **−50%** |
 | one tool declaration / schema | `src/mcp.ts` — 64.9K | `src/tools.ts` — 67.7K | +4% |
 | the server object | `src/mcp.ts` — 64.9K | `src/mcp.ts` — 67.9K | +5% |
 
@@ -129,14 +120,12 @@ python3 <context-governor>/scripts/context_tracker.py --repo . explain --file sr
 Four of the six surfaces got 50–98% cheaper to load. The declaration table did
 **not**, and saying otherwise would be this document lying again: a row needs the
 facade's method signatures, so its closure still contains the facade graph. The
-split bought *locality* there — 22 rows in one table, diffable against
+split bought *locality* there — one diffable declaration table, checked against
 `test/integration/frozen-wire.mjs` — not context. The envelope got cheaper in two
 passes: first it stopped importing `BridgeError` through the facade, then the
 class itself moved to `errors.ts`, so a 700-token file no longer drags the goal
-mapping either. `waits.ts` is the honest middle case: waiting on a session really
-does need the event fold, the delta math, the goal seam and the relay's parked
-view — 30.2K of them, and 8.2K of that is `ask-relay.ts`, which arrives only as
-a type (`WaitingState`).
+mapping either. The cost table below is a historical measurement at the module
+split; 1.3.0 then removed the wait plane (`waits.ts`, `session-delta.ts`).
 
 Two limits of these numbers, stated so nobody over-reads them: the closure counts
 `import type` like any other import (a type-only edge is real context but not
@@ -156,14 +145,13 @@ three inbox channels: `queue` → `agent.followup`, `steer` → `agent.steer`
 the waking input to next-turn and latches it until the aborted activity
 converges). Never a new agent. `cancel_task` → `agent.cancel({kind:'user'})` on
 a *live* session only.
-Views (`get_session`, `get_task_status`, `get_result`, `list_sessions`) are
+Views (`get_task_status`, `get_result`, `list_sessions`) are
 projections over `ctx.agents` + `ctx.sessionPersistence`: live sessions replay
 in-memory events, cold sessions are inspected from the persisted log, and every
-list is budgeted (`sessionMaxItems/Chars`, `resultMaxItems/Chars`). The two
-blocking verbs are the only place the bridge keeps a loop of its own:
-`wait_until_action_required` and `wait_goal` live in `waits.ts` with the
-per-session poll cursors they advance, and both end in the same snapshot whose
-first rule is **a parked ask always wins** (see §3).
+list is budgeted (`sessionMaxItems/Chars`, `resultMaxItems/Chars`). There is no
+blocking verb and no bridge-side loop since 1.3.0: the caller polls
+`dsh_get_task_status`, whose `next.recommendation` / `next.waiting_on` encode
+the verdict — **a parked ask always wins** (see §3).
 
 ### 2. Goal plane (a 1:1 map, no supervision vocabulary)
 
@@ -178,8 +166,8 @@ identical active objective on the same workspace, replace a completed one, and
 refuse a foreign active goal (`GOAL_ALREADY_EXISTS`) or a workspace held by
 another live mutable session (`WORKSPACE_LOCKED`, `workspace_lock_override`
 takes over). The loop contract (`continuation_required`, `next_tool_call`) is
-computed once in `mapGoalStartNative`; `goal_outcome` has a single owner in the
-wait snapshot, where a parked ask always wins over the phase loop's verdict.
+computed once in `mapGoalStartNative` and names `dsh_get_task_status` as the
+next poll (no wait tool exists since 1.3.0).
 
 ### 3. Relay plane (`ask-relay.ts`) — the human in the loop
 
@@ -272,7 +260,6 @@ than a quadratic search through the goal's tool history.
 | message request ids | `bridge` | process | no |
 | in-flight request reservations | `RequestFlights` (per verb plane) | process, per in-flight call | no |
 | read-only goal classification (session → goal ID) | `bridge.readOnlySessions` | process, exact goal generation | no |
-| poll cursors (per session) | `waits` | process, FIFO-capped | no |
 | parked approvals / questions / batches | `ask-relay` | until answered, aborted, or disposed | no |
 | workspace lock + mutation ledger | `workspace-guard` | until terminal / capped | no |
 | session truth (events, headers, titles) | **the host** | the host's | host JSONL |
@@ -329,24 +316,23 @@ Approvals/questions: `APPROVAL_NOT_FOUND`, `APPROVAL_SESSION_MISMATCH`,
 Codes are asserted by name in the unit and real-boundary lanes; they are part
 of the wire contract, not prose.
 
-## Wire contract (frozen at 19 tools)
+## Wire contract (frozen at 17 tools)
 
 Sessions (4): `create_session, list_sessions, send_message, cancel_task`.
-Goals (4): `start_goal, update_goal, stop_goal, wait_goal`. Waits (1):
-`wait_until_action_required`. Read projections (3): `get_task_status,
-get_result, message_status`. Answers (2): `approve, answer_question`. Native
-tools (2): `tools, tool_call`. Meta (3): `health, list_workspaces,
-credential_status`.
+Goals (3): `start_goal, update_goal, stop_goal`. Read projections (2):
+`get_task_status, get_result`. Answers (2): `approve, answer_question`. Native
+tools (2): `tools, tool_call`. Meta (2): `health, list_workspaces`.
 
-1.2.0 deleted the five repeated doors (four goal aliases + `get_session`) and
-moved the rest verbatim, so the wire is 19 names: 17 on `core` (the default)
-plus two `full`-only diagnostics (`message_status`, `credential_status`).
-Renaming any of them breaks the deployed ChatGPT actions config. The literal
-list lives in exactly one place — `test/integration/frozen-wire.mjs` — and both
-real-boundary lanes assert set-equality against it (never against `src/`, which
-could drift with the code under test). A deployment serves 17 on `core` or all
-19 on `full`; an action config naming anything outside the served set fails at
-call time with `not found`.
+1.2.0 deleted five repeated doors (four goal aliases + `get_session`); 1.3.0
+deleted the two wait doors (`wait_goal`, `wait_until_action_required`) — the
+caller polls `dsh_get_task_status` itself and reads `next.recommendation`. The
+wire is 17 names: 15 on `core` (the default) plus two `full`-only diagnostics
+(`message_status`, `credential_status`). Renaming any of them breaks the
+deployed ChatGPT actions config. The literal list lives in exactly one place —
+`test/integration/frozen-wire.mjs` — and both real-boundary lanes assert
+set-equality against it (never against `src/`, which could drift with the code
+under test). A deployment serves 15 on `core` or all 17 on `full`; an action
+config naming anything outside the served set fails at call time with `not found`.
 
 ## Verification
 
@@ -383,6 +369,9 @@ reported per tool rather than hidden.
   write-only.
 - **The bridge's own goal protocol** — constraint matrix, revision cards,
   preflight, reconcile loop; all replaced by the native map.
+- **Wait tools** — `wait_goal` / `wait_until_action_required` (and the poll
+  cursors + progress deltas behind them) were deleted in 1.3.0: the caller
+  waits, polling `dsh_get_task_status`.
 
 ## What the adversarial pass taught this document
 

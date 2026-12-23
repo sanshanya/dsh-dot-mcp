@@ -223,7 +223,6 @@ test('tool annotations: read-only is claimed only by readers, and only as hints'
   assert.deepEqual(withFlag((a) => a.readOnlyHint === true), [
     'dsh_credential_status', 'dsh_get_result', 'dsh_get_task_status', 'dsh_health',
     'dsh_list_sessions', 'dsh_list_workspaces', 'dsh_message_status', 'dsh_tools',
-    'dsh_wait_goal', 'dsh_wait_until_action_required',
   ]);
   // Additive writes never delete (destructiveHint=false); they are otherwise
   // left at the spec defaults (open world, not idempotent).

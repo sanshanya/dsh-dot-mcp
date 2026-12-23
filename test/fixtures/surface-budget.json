@@ -1,14 +1,14 @@
 {
   "baseline_0_8_0": 19725,
   "core": {
-    "tools": 17,
-    "maxTotal": 13200,
+    "tools": 15,
+    "maxTotal": 11700,
     "maxTool": 1400,
     "maxDescription": 260
   },
   "full": {
-    "tools": 19,
-    "maxTotal": 14400,
+    "tools": 17,
+    "maxTotal": 12800,
     "maxTool": 1400,
     "maxDescription": 260
   }

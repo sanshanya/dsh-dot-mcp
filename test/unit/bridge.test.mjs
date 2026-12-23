@@ -350,11 +350,11 @@ test('createSession uses agents.create + attachSession (Case 1 path)', async () 
   assert.match(view.session_id, /^session-/);
 });
 
-test('startGoal returns continuation to dsh_wait_goal (Case 2)', async () => {
+test('startGoal returns a continuation hint to dsh_get_task_status (Case 2)', async () => {
   const { bridge } = makeStatefulBridge();
   const out = await bridge.startGoal({ workspace: 'ws-1', goal: 'three-step optimize' });
   assert.equal(out.continuation_required, true); // armed active goal keeps rounds driving
-  assert.equal(out.next_tool_call.tool, 'dsh_wait_goal');
+  assert.equal(out.next_tool_call.tool, 'dsh_get_task_status');
   assert.equal(out.next_tool_call.arguments.session_id, out.session_id);
   assert.equal(out.goal.phase, 'active');
   assert.equal(out.goal.revision, 1);
@@ -373,117 +373,6 @@ test('startGoal request_id is idempotent and conflicts on different args', async
   );
   assert.equal(created.length, 1);
 });
-
-test('waitGoal still-running returns after bound with continuation (Case 3)', async () => {
-  const { bridge, agents } = makeStatefulBridge();
-  const started = await bridge.startGoal({ workspace: 'ws-1', goal: 'g' });
-  const agent = agents.get(started.session_id);
-  agent.status = 'running';
-  agent.inbox.hasPending = false;
-  let t = 0;
-  bridge.now = () => t;
-  bridge.sleep = async (ms) => { t += ms; };
-  const waited = await bridge.waitGoal(started.session_id, 1);
-  assert.equal(waited.continuation_required, true);
-  assert.equal(waited.goal_outcome, 'timeout');
-  assert.ok(waited.waited_ms >= 1000);
-  assert.equal(waited.next_tool_call.tool, 'dsh_wait_goal');
-});
-
-test('waitGoal ends when the goal completes natively (Case 4)', async () => {
-  const { bridge, agents, goals } = makeStatefulBridge();
-  const started = await bridge.startGoal({ workspace: 'ws-1', goal: 'g' });
-  const agent = agents.get(started.session_id);
-  agent.status = 'idle';
-  agent.inbox.hasPending = false;
-  agent.inbox.nextTurn = [];
-  agent.session.events.push(
-    { type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } },
-    { type: 'assistant/message', seq: 1, time: 2, data: { turn: 1, step: 0, message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] } } },
-    { type: 'turn/end', seq: 2, time: 3, data: { turn: 1, reason: { kind: 'completed' } } },
-  );
-  goals.__setPhase(agent, 'complete'); // the round driver marks the goal done
-  const waited = await bridge.waitGoal(started.session_id, 1);
-  assert.equal(waited.goal_outcome, 'ended');
-  assert.equal(waited.goal.phase, 'complete');
-  assert.equal(waited.continuation_required, false);
-  assert.equal(waited.status, 'completed');
-});
-
-test('waitGoal approval does not auto-approve (Case 5)', async () => {
-  const { bridge, agents } = makeStatefulBridge();
-  const started = await bridge.startGoal({ workspace: 'ws-1', goal: 'g' });
-  let granted;
-  bridge['relays']['approvals'].set('approval-1', {
-    id: 'approval-1', sessionId: started.session_id, toolName: 'bash',
-    resolve: (outcome) => { granted = outcome; },
-  });
-  agents.get(started.session_id).status = 'running';
-  const waited = await bridge.waitGoal(started.session_id, 1);
-  assert.equal(waited.status, 'waiting_for_approval');
-  assert.equal(waited.continuation_required, false);
-  assert.equal(waited.approval.approval_id, 'approval-1');
-  // A#5 single-owner pin: parked human action reports action_required on
-  // dsh_wait_goal too — the fields agree instead of contradicting.
-  assert.equal(waited.goal_outcome, 'action_required');
-  assert.equal(granted, undefined);
-});
-
-test('waitGoal question does not auto-answer (Case 6)', async () => {
-  const { bridge } = makeStatefulBridge();
-  const started = await bridge.startGoal({ workspace: 'ws-1', goal: 'g' });
-  let answered;
-  bridge['relays']['questions'].set('question-1', {
-    id: 'question-1', sessionId: started.session_id,
-    questions: [{ id: 'inner', question: 'pick', options: [{ label: 'A' }], multiSelect: false }],
-    resolve: (answer) => { answered = answer; },
-  });
-  const waited = await bridge.waitGoal(started.session_id, 1);
-  assert.equal(waited.status, 'waiting_for_user');
-  assert.equal(waited.continuation_required, false);
-  assert.equal(waited.question.question_id, 'question-1');
-  assert.equal(answered, undefined);
-});
-
-test('approve then waitGoal can continue (Case 7)', async () => {
-  const { bridge, agents } = makeStatefulBridge();
-  const started = await bridge.startGoal({ workspace: 'ws-1', goal: 'g' });
-  let outcome;
-  bridge['relays']['approvals'].set('approval-1', {
-    id: 'approval-1', sessionId: started.session_id, toolName: 'bash',
-    resolve: (value) => { outcome = value; },
-  });
-  await bridge.approve(started.session_id, 'approval-1', 'approve');
-  assert.equal(outcome, 'allowed-once');
-  const agent = agents.get(started.session_id);
-  agent.status = 'running';
-  agent.inbox.hasPending = false;
-  let t = 0;
-  bridge.now = () => t;
-  bridge.sleep = async (ms) => { t += ms; };
-  const waited = await bridge.waitGoal(started.session_id, 1);
-  assert.notEqual(waited.status, 'waiting_for_approval');
-});
-
-test('answerQuestion then waitGoal can continue (Case 8)', async () => {
-  const { bridge, agents } = makeStatefulBridge();
-  const started = await bridge.startGoal({ workspace: 'ws-1', goal: 'g' });
-  bridge['relays']['questions'].set('question-1', {
-    id: 'question-1', sessionId: started.session_id,
-    questions: [{ id: 'inner', question: 'pick', options: [{ label: 'A' }], multiSelect: false }],
-    resolve: () => {},
-  });
-  await bridge.answerQuestion('question-1', started.session_id, { selected: ['A'] });
-  const agent = agents.get(started.session_id);
-  agent.status = 'running';
-  agent.inbox.hasPending = false;
-  let t = 0;
-  bridge.now = () => t;
-  bridge.sleep = async (ms) => { t += ms; };
-  const waited = await bridge.waitGoal(started.session_id, 1);
-  assert.notEqual(waited.status, 'waiting_for_user');
-});
-
 test('stopGoal cancels a running goal (Case 9)', async () => {
   const { bridge, agents } = makeStatefulBridge();
   const started = await bridge.startGoal({ workspace: 'ws-1', goal: 'g' });
@@ -537,24 +426,6 @@ test('stopGoal twice is idempotent (Case 11)', async () => {
   assert.equal(again.stopped, true);
   assert.equal(again.already_stopped, true);
 });
-
-test('waitGoal on a session with no goal reports no_goal (Case 12)', async () => {
-  const { bridge, agents, goals } = makeStatefulBridge();
-  const started = await bridge.startGoal({ workspace: 'ws-1', goal: 'g' });
-  const agent = agents.get(started.session_id);
-  agent.status = 'idle';
-  agent.inbox.hasPending = false;
-  agent.inbox.nextTurn = [];
-  agent.session.events.push(
-    { type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } },
-    { type: 'turn/end', seq: 1, time: 2, data: { turn: 1, reason: { kind: 'completed' } } },
-  );
-  goals.clear(agent, { id: started.goal.goal_id, revision: started.goal.revision }); // goal cleared
-  const waited = await bridge.waitGoal(started.session_id, 1);
-  assert.equal(waited.goal_outcome, 'no_goal');
-  assert.equal(waited.status, 'completed');
-});
-
 test('startGoal sessions stay isolated (Case 13)', async () => {
   const { bridge, agents, goals } = makeStatefulBridge();
   const a = await bridge.startGoal({ workspace: 'ws-1', goal: 'A' });
@@ -565,20 +436,6 @@ test('startGoal sessions stay isolated (Case 13)', async () => {
   assert.equal(goals.get(agents.get(a.session_id)), undefined);
   assert.notEqual(goals.get(agents.get(b.session_id)), undefined);
 });
-
-test('idle wait with an ended goal has no continuation', async () => {
-  const { bridge, agents, goals } = makeStatefulBridge();
-  const started = await bridge.startGoal({ workspace: 'ws-1', goal: 'g' });
-  const agent = agents.get(started.session_id);
-  agent.status = 'idle';
-  agent.inbox.hasPending = false;
-  agent.inbox.nextTurn = [];
-  goals.__setPhase(agent, 'complete');
-  const waited = await bridge.waitGoal(started.session_id, 1);
-  assert.equal(waited.continuation_required, false);
-  assert.ok(waited.status === 'idle' || waited.status === 'unknown');
-});
-
 const ev = (type, data, seq) => ({ type, seq, time: seq, data });
 const bashCall = (seq, callId, command) =>
   ev('tool/call', { turn: 1, step: 1, callId, name: 'bash', arguments: JSON.stringify({ command }) }, seq);
@@ -596,14 +453,16 @@ function settle(agent) {
   agent.inbox.nextTurn = [];
 }
 
-test('MCP surface exposes every dsh_* door (19 in 1.2.0: 17 core + 2 full-only)', async () => {
+  const src = await import('node:fs');
+
+test('MCP surface exposes every dsh_* door (17 in 1.3.0: 15 core + 2 full-only)', async () => {
   const src = await import('node:fs');
   // The declaration table owns the count; `mcp.ts` only builds the server now.
   // Since 1.1.0 every row goes through the one generic `door()` helper (one
   // registerTool call), so count the door() calls, not the SDK calls.
   const text = src.readFileSync(new URL('../../src/tools.ts', import.meta.url), 'utf8');
   const count = [...text.matchAll(/\n  door\('/g)].length;
-  assert.equal(count, 19);
+  assert.equal(count, 17);
   assert.equal([...text.matchAll(/server\.registerTool\(/g)].length, 1, 'one registration point (the helper)');
   const surface = src.readFileSync(new URL('../../src/mcp.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(surface, /server\.registerTool\(/, 'declarations belong in tools.ts');
@@ -630,8 +489,8 @@ test('Test A — session todos survive natively after a successful push', async 
   assert.equal(status.todos.find((todo) => todo.content.includes('push')).status, 'completed');
   // goal 的存活由宿主服务语义决定，桥只做透传
   goals.__setPhase(agent, 'complete');
-  const waited = await bridge.waitGoal(started.session_id, 1);
-  assert.equal(waited.goal_outcome, 'ended');
+  const after = await bridge.getTaskStatus(started.session_id);
+  assert.equal(after.goal?.phase, 'complete');
 });
 
 test('Test 1/2 — start then revise edits the native goal in place', async () => {

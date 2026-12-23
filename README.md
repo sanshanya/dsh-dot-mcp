@@ -16,7 +16,7 @@ route DSH model traffic through ChatGPT.
 | Client | How it reaches the bridge | Notes |
 | --- | --- | --- |
 | **dot / Codex (local MCP client)** | direct `stdio`, or Streamable HTTP at `127.0.0.1:3456/mcp` | **best experience** — lowest latency, no tunnel |
-| **ChatGPT web / desktop connectors** | OpenAI Secure MCP Tunnel (`tunnel-client`) → `127.0.0.1:3456/mcp` | same surface as local clients (17 by default); the tunnel daemon must stay running |
+| **ChatGPT web / desktop connectors** | OpenAI Secure MCP Tunnel (`tunnel-client`) → `127.0.0.1:3456/mcp` | same surface as local clients (15 by default); the tunnel daemon must stay running |
 
 Both speak the identical stateless Streamable HTTP wire. The bridge has **no
 token and no auth headers**: the listener is loopback-only and DNS-rebinding
@@ -31,7 +31,7 @@ dsh plugin --profile web add /path/to/this/tree
 
 The profile pins `dsh-dot-mcp` as a `link:` dependency, so rebuilding this tree
 refreshes it; the host must recompose (reload/restart) to load new code. This
-tree is **v1.2.0**, tested on DSH **0.3.0-rc.4** (the npm latest) with
+tree is **v1.3.0**, tested on DSH **0.3.0-rc.4** (the npm latest) with
 **cordis 4.2.1** and **schemastery 3.20.1**. Compatibility is declared once, in
 `engines.dsh` (`^0.3.0-rc.2`) — the floor stays at the host we were running when
 the contract was written; the tested baseline may be newer, never older. The
@@ -42,17 +42,17 @@ Since 0.3 the host builds sessions through `ctx.sessionData` and
 `ctx.sessionStore`, and agents through `ctx.agents`; the bridge uses those
 directly rather than any private registry.
 
-## The tools: 17 served, 19 available
+## The tools: 15 served, 17 available
 
 A deployment serves **one of two surfaces** (config `surface`, switchable live
 from the settings panel):
 
 | Surface | Tools | `tools/list` | For |
 | --- | --- | --- | --- |
-| `core` (default) | **17** | 13,074 chars · ≈3.6k tokens | one door per intent |
-| `full` | **19** | 14,144 chars · ≈3.9k tokens | + delivery receipt, plaintext credentials |
+| `core` (default) | **15** | 11,459 chars · ≈3.2k tokens | one door per intent |
+| `full` | **17** | 12,529 chars · ≈3.5k tokens | + delivery receipt, plaintext credentials |
 
-Every door carries MCP **annotations**: the 10 readers say `readOnlyHint: true`
+Every door carries MCP **annotations**: the 8 readers say `readOnlyHint: true`
 (safe to auto-approve), additive writes say `destructiveHint: false`, the two
 idempotent stops say `idempotentHint: true`, and the two decisive doors
 (`dsh_approve`, `dsh_tool_call`) stay all-default. Only flags that differ from
@@ -75,9 +75,11 @@ is not registered, so calling it returns `-32602 not found`. `dsh_health` report
   carries one door per verb (`dsh_start_goal`, `dsh_update_goal` with
   `action=revise|pause|resume`, `dsh_stop_goal`). The 1.0-era goal aliases and
   `dsh_get_session` are gone in 1.2.0 — use these core doors.
-- **Wait plane** — `dsh_wait_goal` (goal loop, ≤30s) and
-  `dsh_wait_until_action_required` (session leaves running/queued, ≤300s) are
-  different engines and both stay on `core`.
+- **Waiting is the caller's job** — the two wait doors are gone in 1.3.0
+  (`dsh_wait_goal`, `dsh_wait_until_action_required`). Poll
+  `dsh_get_task_status`: `next.recommendation` says `wait` / `approve` /
+  `answer` / `send_message` / `done`, `next.waiting_on` names the blocker,
+  `waiting` carries approval/question ids, `goal.phase` is goal progress.
 - **Human in the loop** — approvals and questions park verbatim for the remote
   driver while the host GUI is absent, and settle through `dsh_approve` /
   `dsh_answer_question`; the bridge keeps no policy of its own.
@@ -102,7 +104,7 @@ tiers assert are in `test/integration/frozen-wire.mjs`.
 | `logLevel` | `info` | bridge log verbosity |
 | `autoApproveEscalations` | `false` | grant every escalation ask instead of parking it (unattended mode; grants are logged at `warn`) |
 | `enabled` | `true` | master switch: off refuses all MCP traffic with 503 while `/status` stays reachable |
-| `surface` | `core` | `core` (17 tools, one door per intent) or `full` (19: the two diagnostics) |
+| `surface` | `core` | `core` (15 tools, one door per intent) or `full` (17: the two diagnostics) |
 
 The budget/behavior rows are **volatile**: edit them live under
 设置 → 内置插件 → "DSH 桥 (dot-mcp)" (the tab in the screenshot), written back
@@ -131,11 +133,11 @@ release lane green against the real host (both integration lanes).
 
 | Tier | Command | What it proves |
 | --- | --- | --- |
-| Unit | `npm test` | 317 tests: synthetic contexts, isolated host-service fixtures |
+| Unit | `npm test` | 298 tests: synthetic contexts, isolated host-service fixtures |
 | Release | `npm run test:release` | packs this tree, installs the tarball + official `dsh@0.3.0-rc.4` into a throwaway dir, runs the CLI lane and the real-host lane |
 | Live | `BRIDGE_DSH_DIR=... npm run test:live` | boots a real harness checkout and asserts the served `core` vocabulary |
 | Probe | `npm run probe -- --expect-sha <sha>` | read-only live check: prints the artifact identity first, asserts the running code is the build you published |
-| Golden | `npm run test:golden` | drives the frozen doors over the real wire against a living **`full`-surface** test instance (0.9.x last measured: 87 pass · 0 fail; the 1.2.0 19-door surface is covered by the unit and release lanes) |
+| Golden | `npm run test:golden` | drives the frozen doors over the real wire against a living **`full`-surface** test instance (0.9.x last measured: 87 pass · 0 fail; the 1.3.0 17-door surface is covered by the unit and release lanes) |
 
 ## License
 

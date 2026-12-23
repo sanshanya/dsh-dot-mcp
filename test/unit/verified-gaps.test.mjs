@@ -11,7 +11,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Bridge } from '../../lib/bridge.js';
 import { fingerprintRequest } from '../../lib/request-id.js';
-import { computeCatchUpDelta, computeProgressDelta } from '../../lib/session-delta.js';
 import { makeGoalsService } from '../helpers/native-goals.mjs';
 
 function makeBridge(agent, extras = {}) {
@@ -49,22 +48,6 @@ function runningAgent(id) {
     session: { events: [], snapshotEvents() { return this.events; }, header: { cwd: '/tmp/verified-gaps-workspace' } },
   };
 }
-
-test('GAP-C7: a long wait never suggests a dsh_wait_goal argument its own schema rejects', async () => {
-  const bridge = makeBridge(runningAgent('s1'));
-  let now = 0;
-  bridge.now = () => now;
-  bridge.sleep = async (ms) => { now += ms; };
-
-  const result = await bridge.waitUntilActionRequired('s1', 120);
-  assert.equal(result.status, 'running');
-  assert.equal(result.continuation_required, true);
-  assert.equal(result.next_tool_call.tool, 'dsh_wait_goal');
-  // dsh_wait_goal accepts 1..30 only (src/mcp.ts); any suggested value must stay in range.
-  const suggested = result.next_tool_call.arguments.wait_seconds;
-  assert.ok(suggested >= 1 && suggested <= 30, `suggested wait_seconds ${suggested} within schema bounds`);
-  assert.ok(result.waited_ms > 0, 'the actual wait still honoured the 120s window');
-});
 
 test('GAP-B2: the request_id fingerprint covers goal fields and intent', () => {
   const base = { workspace: 'ws', goal: 'g', session_id: 's1', action: 'resume' };
@@ -151,55 +134,6 @@ test('GAP-B2: request_id replay pre-empts a native resume that would now fail', 
 
 // GAP-D6 removed: the heuristic redactor was deleted in 0.7.0 — error payloads
 // are no longer scrubbed, by operator decision (trusted-channel model).
-// ── resumable reads (client-held cursor) ────────────────────────────────────
-
-test('GAP-C6: a client-held cursor can page a burst forward without losing events', () => {
-  const events = Array.from({ length: 60 }, (_, index) => ({ seq: index + 1, type: 'note', data: {}, time: 1_700_000_000_000 + index }));
-  const base = { events, facts: { tools: [] }, status: 'running', changedFiles: [], approvalIds: [], questionIds: [] };
-
-  const first = computeCatchUpDelta(base, 0);
-  assert.equal(first.new_events.length, 40, 'a page is bounded by DELTA_EVENTS_MAX');
-  assert.deepEqual(first.new_events.map((event) => event.seq)[0], 1, 'catch-up returns the FIRST events, not the last');
-  assert.equal(first.until_seq, 40, 'until_seq is the last event actually returned, so it is a resumable cursor');
-
-  const second = computeCatchUpDelta(base, first.until_seq);
-  assert.deepEqual(second.new_events.map((event) => event.seq)[0], 41);
-  assert.equal(second.new_events.length, 20);
-  assert.equal(second.until_seq, 60);
-
-  const third = computeCatchUpDelta(base, second.until_seq);
-  assert.equal(third.new_events.length, 0, 'caught up');
-  assert.equal(third.until_seq, 60, 'the cursor does not move backwards when there is nothing new');
-
-  // Contrast: the shared-cursor path keeps only the tail of the burst.
-  const shared = computeProgressDelta({ ...base, previous: undefined });
-  assert.equal(shared.new_events.length, 40);
-  assert.equal(shared.new_events[0].seq, 21, 'shared mode drops the first 20 events');
-});
-
-test('GAP-C6: since_seq answers from the caller cursor and leaves the shared baseline alone', async () => {
-  const bridge = makeBridge(runningAgent('s4'));
-  let now = 0;
-  bridge.now = () => now;
-  bridge.sleep = async (ms) => { now += ms; };
-
-  // Seed enough events for two pages.
-  const agent = bridge.ctx.agents.get('s4');
-  for (let seq = 1; seq <= 60; seq += 1) agent.session.events.push({ seq, type: 'note', data: {}, time: 1_700_000_000_000 + seq });
-
-  const page = await bridge.waitGoal('s4', 1, 0);
-  assert.equal(page.progress_delta.until_seq, 40);
-  // The shared per-session baseline lives in the wait plane, next to the loops
-  // that read it (the facade only forwards these two verbs).
-  const cursors = bridge['waits']['cursors'];
-  assert.equal(cursors.get('s4'), undefined, 'a client cursor must not move the shared baseline');
-
-  // The shared path still advances it.
-  const shared = await bridge.waitGoal('s4', 1);
-  assert.equal(shared.progress_delta.new_events.length, 40);
-  assert.ok(cursors.get('s4') !== undefined, 'the shared path records its own cursor');
-});
-
 // ── run traceability ────────────────────────────────────────────────────────
 
 function countingAgent(id) {

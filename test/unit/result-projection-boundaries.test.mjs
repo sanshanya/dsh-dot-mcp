@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { foldSessionFacts, toolCallsForTurn, toolResultOutcome } from '../../lib/session-facts.js';
-import { computeCatchUpDelta, computeProgressDelta } from '../../lib/session-delta.js';
 
 // All results, commands and paths are synthetic in-memory values. No tool,
 // process, filesystem fixture, credential or real session is consulted.
@@ -27,10 +26,6 @@ function resultEvents(data) {
   ];
 }
 
-function deltaInput(events) {
-  return { events, status: 'running', changedFiles: [], approvalIds: [], questionIds: [] };
-}
-
 function assertProjections(data, expected) {
   const events = resultEvents(data);
   const outcome = toolResultOutcome(data);
@@ -44,15 +39,10 @@ function assertProjections(data, expected) {
   assert.equal(fact.workdir, WORKDIR);
   const call = toolCallsForTurn(events, 1, 20)[0];
   assert.equal(call.isError, !expected.ok);
-  for (const delta of [computeProgressDelta(deltaInput(events)), computeCatchUpDelta(deltaInput(events), 0)]) {
-    const result = delta.new_events.find(item => item.type === 'tool/result');
-    assert.equal(result.name, CALL_ID);
-    assert.equal(result.ok, expected.ok);
-  }
   return { fact, call };
 }
 
-test('process nonzero exits fail in facts, turn tool calls and both polling projections', () => {
+test('process nonzero exits fail in facts and turn tool calls', () => {
   for (const [content, exitCode] of [
     ['looks successful\n[exit code: 1]', 1],
     [[{ type: 'tool', isError: false, content: 'first block succeeded' },
@@ -143,9 +133,6 @@ test('malformed top-level results fail closed without throwing or inventing a pa
     const events = resultEvents(data);
     assert.deepEqual(foldSessionFacts(events).tools, []);
     assert.equal(toolCallsForTurn(events, 1, 20)[0].isError, undefined, 'an unmappable result does not settle the call');
-    for (const delta of [computeProgressDelta(deltaInput(events)), computeCatchUpDelta(deltaInput(events), 0)]) {
-      assert.equal(delta.new_events.find(item => item.type === 'tool/result').ok, false);
-    }
   }
 });
 
@@ -159,6 +146,5 @@ test('malformed nested content is safe and cannot hide an explicit failure flag'
     const events = resultEvents(data);
     assert.doesNotThrow(() => foldSessionFacts(events));
     assert.doesNotThrow(() => toolCallsForTurn(events, 1, 20));
-    assert.equal(computeProgressDelta(deltaInput(events)).new_events[1].ok, false);
   }
 });

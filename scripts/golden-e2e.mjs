@@ -426,25 +426,20 @@ const escalationPrompt = (file, token, insistent = false) => [
 ].join(' ');
 
 /**
- * Ask for one wider write and wait for the approval it should raise: long-poll
- * first (that IS the wait tool's job), answer any question the model asks
- * instead, retry once with the insistent wording when the turn ends without
- * asking at all.
+ * Ask for one wider write and wait for the approval it should raise: poll
+ * dsh_get_task_status (the wait doors are gone in 1.3.0 — the caller waits),
+ * answer any question the model asks instead, retry once with the insistent
+ * wording when the turn ends without asking at all.
  */
 async function parkApprovalOn(sessionId, file, token) {
   for (const insistent of [false, true]) {
     await call('dsh_send_message', { session_id: sessionId, message: escalationPrompt(file, token, insistent) });
-    const longWait = await call('dsh_wait_until_action_required', { session_id: sessionId, wait_seconds: 90 }, 120_000);
-    let round = {
-      approvals: longWait.approval === undefined ? [] : [longWait.approval],
-      questions: longWait.question === undefined ? [] : [longWait.question],
-      state: longWait.status,
-    };
+    let round = await settle(sessionId, 120_000);
     if (round.approvals.length > 0) {
-      check('dsh_wait_until_action_required reports the parked approval itself',
-        longWait.approval?.approval_id !== undefined && longWait.goal_outcome === 'action_required',
-        `goal_outcome ${longWait.goal_outcome} · waited ${longWait.waited_ms}ms`);
-      mark('dsh_wait_until_action_required');
+      check('dsh_get_task_status reports the parked approval itself',
+        round.approvals[0]?.approval_id !== undefined && round.status?.next?.recommendation === 'approve',
+        `recommendation ${round.status?.next?.recommendation} · state ${round.state}`);
+      mark('dsh_get_task_status');
       return round;
     }
     if (round.questions.length > 0) {
@@ -625,8 +620,8 @@ check('dsh_start_goal creates a native goal on a session of its own',
   typeof goalSession === 'string' && goalPort.goal?.phase === 'active' && goalPort.goal?.objective === goalA,
   `${goalPort.goal?.phase} rev ${goalPort.goal?.revision}`);
 check('dsh_start_goal relays the round budget', goalPort.goal?.max_goal_rounds === 8, String(goalPort.goal?.max_goal_rounds));
-check('an armed goal keeps the driver in the loop',
-  goalPort.continuation_required === true && goalPort.next_tool_call?.tool === 'dsh_wait_goal',
+check('an armed goal points the caller at its next poll',
+  goalPort.continuation_required === true && goalPort.next_tool_call?.tool === 'dsh_get_task_status',
   `continuation_required=${goalPort.continuation_required}`);
 mark('dsh_start_goal');
 
@@ -654,38 +649,15 @@ check('dsh_update_goal action=pause parks the durable phase and reports its chec
   `phase ${paused.goal?.phase} · checkpoint rev ${paused.checkpoint_revision}`);
 mark('dsh_update_goal action=pause');
 
-// Cursor semantics are checked on a quiesced goal so "no new events" is a fact,
-// not a race: the paused phase also proves the wait loop terminates.
+// With the wait doors gone (1.3.0) the caller polls dsh_get_task_status: the
+// paused goal is visible as goal.phase / goal.activation in that snapshot.
 await sleep(1500);
-const waited = await call('dsh_wait_goal', { session_id: goalSession, wait_seconds: 1 }, 45_000);
-check('dsh_wait_goal returns one bounded snapshot for a paused goal',
-  waited.session_id === goalSession && waited.wait_seconds === 1 && waited.goal_outcome === 'ended'
-  && waited.continuation_required === false && typeof waited.waited_ms === 'number',
-  `outcome ${waited.goal_outcome} in ${waited.waited_ms}ms`);
-check('dsh_wait_goal reports the shared progress cursor',
-  typeof waited.progress_delta?.until_seq === 'number' && Array.isArray(waited.progress_delta?.new_events),
-  `until_seq ${waited.progress_delta?.until_seq}`);
-mark('dsh_wait_goal');
-const catchUp = await call('dsh_wait_goal', { session_id: goalSession, wait_seconds: 1, since_seq: 0 }, 45_000);
-check('since_seq reads from the caller cursor, not the shared baseline',
-  catchUp.progress_delta?.since_seq === 0 && (catchUp.progress_delta?.new_events?.length ?? 0) > 0
-  && catchUp.progress_delta?.until_seq >= 0,
-  `until_seq ${catchUp.progress_delta?.until_seq} · ${catchUp.progress_delta?.new_events?.length ?? 0} events`);
-const afterCatchUp = await call('dsh_wait_goal', { session_id: goalSession, wait_seconds: 1 }, 45_000);
-check('a since_seq read does not advance the shared baseline',
-  afterCatchUp.progress_delta?.new_events?.length === 0,
-  `${afterCatchUp.progress_delta?.new_events?.length ?? 'no'} new events`);
-
-const actionWait = await call('dsh_wait_until_action_required', { session_id: goalSession, wait_seconds: 2 }, 60_000);
-check('dsh_wait_until_action_required returns the same 4-value outcome vocabulary',
-  actionWait.goal_outcome === 'ended' && actionWait.wait_seconds === 2 && actionWait.continuation_required === false
-  && typeof actionWait.progress_delta?.until_seq === 'number',
-  `outcome ${actionWait.goal_outcome} waited ${actionWait.waited_ms}ms`);
-if (actionWait.goal_outcome === 'ended') mark('dsh_wait_until_action_required');
-const actionCatchUp = await call('dsh_wait_until_action_required', { session_id: goalSession, wait_seconds: 2, since_seq: 0 }, 60_000);
-check('dsh_wait_until_action_required honours since_seq too',
-  actionCatchUp.progress_delta?.since_seq === 0 && (actionCatchUp.progress_delta?.new_events?.length ?? 0) > 0,
-  `${actionCatchUp.progress_delta?.new_events?.length ?? 0} events from seq 0`);
+const pausedStatus = await call('dsh_get_task_status', { session_id: goalSession });
+check('dsh_get_task_status reports the paused goal to a polling caller',
+  pausedStatus.session_id === goalSession && pausedStatus.goal?.phase === 'paused'
+  && pausedStatus.goal?.activation === 'disarmed',
+  `phase ${pausedStatus.goal?.phase} · activation ${pausedStatus.goal?.activation}`);
+mark('dsh_get_task_status');
 
 const resumed = await call('dsh_update_goal', { session_id: goalSession, action: 'resume' });
 check('dsh_update_goal action=resume re-arms the paused goal',
@@ -725,8 +697,8 @@ check('dsh_stop_goal is idempotent', stoppedAgain.stopped === true && stoppedAga
 const afterStop = await call('dsh_update_goal', { session_id: goalSession, action: 'revise', goal: `${goalC} post-stop` });
 check('a stopped goal is gone (native tombstone, not a live goal)', afterStop.failure?.error?.code === 'GOAL_NOT_FOUND',
   afterStop.failure?.error?.code ?? 'no error');
-const noGoalWait = await call('dsh_wait_goal', { session_id: goalSession, wait_seconds: 1 }, 45_000);
-check('dsh_wait_goal reports no_goal once the goal is cleared', noGoalWait.goal_outcome === 'no_goal', String(noGoalWait.goal_outcome));
+const noGoalStatus = await call('dsh_get_task_status', { session_id: goalSession });
+check('dsh_get_task_status reports no goal once the goal is cleared', noGoalStatus.goal === undefined, String(noGoalStatus.goal?.phase));
 
 // The plan really is embedded into the objective (audit A#4), and the workspace
 // lock released by the stop above is reusable — this is the proof of both.

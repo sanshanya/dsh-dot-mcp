@@ -409,7 +409,7 @@ export class AskRelay {
   }
 
   /**
-   * 回答通道：把问题停车悬起（dsh_get_task_status / wait 工具可见），
+   * 回答通道：把问题停车悬起（dsh_get_task_status 可见），
    * dsh_approve 落地；turn 中止/清理一律 fail-closed 为 'cancelled'。
    */
   private parkApproval(request: ApprovalRequestLike, command?: string): Promise<ApprovalOutcome> {

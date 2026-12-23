@@ -15,7 +15,7 @@ import { deriveStatus, foldPendingMessages, type BridgeStatus, type PendingFold 
 
 /**
  * One loaded session: the live agent when attached, else the persisted log.
- * Owned here because both the facade and the wait plane read it.
+ * Owned here because the facade's reads and the relay's status derivation both read it.
  */
 export interface LoadedView {
   agent?: Agent;

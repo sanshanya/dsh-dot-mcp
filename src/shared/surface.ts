@@ -23,8 +23,9 @@ export const DEFAULT_SURFACE: Surface = 'core';
 
 /**
  * The `core` surface: one entry per intent, no aliases, no diagnostics.
- * 17 names — reads, writes, approvals, goal control, both wait loops, and the
- * native-tool door.
+ * 15 names — reads, writes, approvals, goal control and the native-tool door.
+ * No wait doors since 1.3.0: the caller polls `dsh_get_task_status` itself
+ * (`next.recommendation` says whether to wait, approve, answer, or stop).
  */
 export const CORE_TOOL_NAMES: readonly string[] = [
   'dsh_health',
@@ -40,8 +41,6 @@ export const CORE_TOOL_NAMES: readonly string[] = [
   'dsh_start_goal',
   'dsh_update_goal',
   'dsh_stop_goal',
-  'dsh_wait_goal',
-  'dsh_wait_until_action_required',
   'dsh_tools',
   'dsh_tool_call',
 ];
@@ -70,11 +69,9 @@ export const ALL_TOOL_NAMES: readonly string[] = [
   'dsh_cancel_task',
   'dsh_answer_question',
   'dsh_approve',
-  'dsh_wait_until_action_required',
   'dsh_credential_status',
   'dsh_start_goal',
   'dsh_update_goal',
-  'dsh_wait_goal',
   'dsh_stop_goal',
   'dsh_tools',
   'dsh_tool_call',

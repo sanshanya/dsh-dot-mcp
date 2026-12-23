@@ -210,17 +210,13 @@ test('ordinary sends and initial messages cannot bypass an active goal workspace
   assert.equal(f.counts.created, 2, 'the denied initial message did not create an orphan session');
 });
 
-test('an armed goal retains its lock between completed turns, including wait snapshots', async () => {
+test('an armed goal retains its lock between completed turns', async () => {
   const f = fixture();
   const started = await f.bridge.startGoal({ workspace: 'a', goal: 'several rounds' });
   finishTurn(f.agents.get(started.session_id));
   const status = await f.bridge.getTaskStatus(started.session_id);
   assert.equal(status.status, 'completed');
   assert.equal(status.goal.activation, 'armed');
-  let now = 0;
-  f.bridge.now = () => now;
-  f.bridge.sleep = async ms => { now += ms; };
-  await f.bridge.waitGoal(started.session_id, 1);
   assert.equal(f.bridge.workspaceGuard.getLock(f.workspaces[0].path).sessionId, started.session_id);
   await rejectsCode(() => f.bridge.startGoal({ workspace: 'a', goal: 'competing' }), 'WORKSPACE_LOCKED');
 });
