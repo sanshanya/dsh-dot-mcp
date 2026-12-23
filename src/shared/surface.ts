@@ -13,10 +13,8 @@
 
 export type Surface = 'core' | 'full';
 
-/** Every selectable surface, cheapest first. */
-
 /**
- * The default. `core` carries one door per intent; `full` adds the alias and
+ * The default. `core` carries one door per intent; `full` adds the
  * diagnostic doors that exist for compatibility and troubleshooting.
  */
 export const DEFAULT_SURFACE: Surface = 'core';
@@ -32,8 +30,8 @@ export const CORE_TOOL_NAMES: readonly string[] = [
   'dsh_list_workspaces',
   'dsh_create_session',
   'dsh_list_sessions',
-  'dsh_get_task_status',
   'dsh_send_message',
+  'dsh_get_task_status',
   'dsh_get_result',
   'dsh_cancel_task',
   'dsh_answer_question',
@@ -75,15 +73,10 @@ export const ALL_TOOL_NAMES: readonly string[] = [
   'dsh_tool_call',
 ];
 
-/** True when `surface` exposes `name`. Unknown names are never visible. */
-export function visibleUnder(name: string, surface: Surface): boolean {
-  if (!ALL_TOOL_NAMES.includes(name)) return false;
-  return surface === 'full' || CORE_TOOL_NAMES.includes(name);
-}
-
 /** The tool names a surface serves, in registration order. */
-export function toolsForSurface(surface: Surface): readonly string[] {
-  return surface === 'full' ? ALL_TOOL_NAMES : CORE_TOOL_NAMES;
+export function toolsForSurface(surface: Surface, registration = false): readonly string[] {
+  const names = surface === 'full' ? ALL_TOOL_NAMES : CORE_TOOL_NAMES;
+  return registration ? [...names, 'dsh_add_workspace'] : names;
 }
 
 /** Coerce an arbitrary configured value to a known surface, defaulting to core. */

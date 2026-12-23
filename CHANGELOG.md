@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.5.0 — 2026-12-23
+
+- Kept the 13 core tool names and reduced their combined definitions from
+  10,007 to 8,393 characters. Health lists the active names. The probe checks
+  them against the MCP catalog.
+- Added paged user requests, dialogue and tool traces to task status. Explicit
+  turn results isolate historical status, errors, paths and evidence. Reads
+  leave approval ownership alone. Armed goals between turns now advise waiting.
+- Added preset and model selection at session creation, an opt-in catalog on
+  health, and names-only or single-schema discovery on native tools.
+- Added optional workspace registration under configured roots. Duplicate
+  titles require a workspace id or path. Registration defaults to disabled.
+- Fixed the token estimate unit in the surface measurement script.
+
 ## 1.4.0 — 2026-12-23
 
 ### Merged the three goal doors into `dsh_control_goal`

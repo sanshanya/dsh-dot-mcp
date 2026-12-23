@@ -2,20 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   lastTurnSpan,
+  latestTodos,
   assistantTextForTurn,
   toolCallsForTurn,
   collectChangedFiles,
   summarizeMessages,
 } from '../../lib/session-facts.js';
-
-/** Inlined from the removed session-facts export (only this test ever read it). */
-function lastTodos(events) {
-  for (let i = events.length - 1; i >= 0; i--) {
-    const event = events[i];
-    if (event.type === 'todo/write') return event.data.todos.map((todo) => ({ content: todo.content, status: todo.status }));
-  }
-  return undefined;
-}
 
 const ev = (type, data, seq = 0, time = 0) => ({ type, seq, time, data });
 const textMessage = (role, text) => ({
@@ -88,11 +80,11 @@ test('lastTurnSpan reports an OPEN turn over the last ended turn', () => {
   assert.equal(span.reason, undefined);
 });
 
-test('lastTodos returns the last snapshot', () => {
+test('latestTodos returns the last snapshot', () => {
   const events = [
     ...turn1,
     ev('todo/write', { todos: [{ content: 'first', status: 'in_progress' }] }, 9),
     ev('todo/write', { todos: [{ content: 'second', status: 'completed' }] }, 10),
   ];
-  assert.deepEqual(lastTodos(events), [{ content: 'second', status: 'completed' }]);
+  assert.deepEqual(latestTodos(events), [{ content: 'second', status: 'completed' }]);
 });

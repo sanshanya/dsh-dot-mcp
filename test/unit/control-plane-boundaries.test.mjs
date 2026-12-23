@@ -217,6 +217,8 @@ test('an armed goal retains its lock between completed turns', async () => {
   const status = await f.bridge.getTaskStatus(started.session_id);
   assert.equal(status.status, 'completed');
   assert.equal(status.goal.activation, 'armed');
+  assert.equal(status.next.recommendation, 'wait', 'an armed goal between turns is not done');
+  assert.equal(status.next.waiting_on, 'goal_round');
   assert.equal(f.bridge.workspaceGuard.getLock(f.workspaces[0].path).sessionId, started.session_id);
   await rejectsCode(() => f.bridge.startGoal({ workspace: 'a', goal: 'competing' }), 'WORKSPACE_LOCKED');
 });

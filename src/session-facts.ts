@@ -3,6 +3,7 @@
  * Success is taken from tool/call arguments + tool/result, never from
  * assistant summary text.
  */
+import { truncate } from './session-read.js';
 import { classifyCommand, type CommandKind } from './command-classify.js';
 
 export type ActionKind = CommandKind;
@@ -176,30 +177,36 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return undefined;
 }
 
+// Polling status only needs the most recent todo snapshot. Do not parse
+// every historical shell command and result just to find it.
+export function latestTodos(events: readonly LooseEvent[]): SessionFacts['todos'] {
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index];
+    if (event.type !== 'todo/write') continue;
+    const list = asRecord(event.data)?.todos;
+    if (!Array.isArray(list)) continue;
+    return list.flatMap(item => {
+      const rec = asRecord(item);
+      return typeof rec?.content === 'string'
+        ? [{ content: rec.content, status: typeof rec.status === 'string' ? rec.status : 'pending' }]
+        : [];
+    });
+  }
+  return undefined;
+}
+
 /** Fold tool/call + tool/result + todo/write + turn/end into facts. */
 export function foldSessionFacts(events: readonly LooseEvent[]): SessionFacts {
   const tools: ToolFact[] = [];
   const open = new Map<string, { seq: number; name: string; command?: string; workdir?: string; filePath?: string; kinds: ActionKind[] }>();
-  let todos: { content: string; status: string }[] | undefined;
+  const todos = latestTodos(events);
   let lastTurnReason: string | undefined;
   let lastSeq: number | undefined;
 
   for (const event of events) {
     lastSeq = event.seq;
     const data = asRecord(event.data);
-    if (event.type === 'todo/write' && data !== undefined) {
-      const list = data.todos;
-      if (Array.isArray(list)) {
-        todos = list
-          .map((item) => {
-            const rec = asRecord(item);
-            if (rec === undefined) return undefined;
-            if (typeof rec.content !== 'string') return undefined;
-            return { content: rec.content, status: typeof rec.status === 'string' ? rec.status : 'pending' };
-          })
-          .filter((item): item is { content: string; status: string } => item !== undefined);
-      }
-    } else if (event.type === 'turn/end' && data !== undefined) {
+    if (event.type === 'turn/end' && data !== undefined) {
       const reason = asRecord(data.reason);
       if (typeof reason?.kind === 'string') lastTurnReason = reason.kind;
     } else if (event.type === 'tool/call' && data !== undefined) {
@@ -392,7 +399,7 @@ export function toolCallsForTurn(events: readonly SessionEvent[], turn: number, 
       const callId = typeof source?.callId === 'string' ? source.callId : undefined;
       if (callId !== undefined) {
         const call = calls.get(callId);
-        if (call !== undefined) {
+        if (call !== undefined && call.isError === undefined) {
           call.isError = !toolResultOutcome(data).ok;
           if (data.error !== undefined) call.error = data.error as { name: string; code: string };
         }
@@ -439,42 +446,108 @@ export function collectChangedFiles(events: readonly LooseEvent[], turn?: number
   return paths;
 }
 
-/** One summarized message row for dsh_get_session. */
+/** Visible transcript only. DSH also stores injected context as user/message. */
 export interface MessageRow {
   seq: number;
   time: string;
-  role: 'user' | 'assistant';
+  turn?: number;
+  role: 'user' | 'assistant' | 'tool_call' | 'tool_result';
   text: string;
+  call_id?: string;
+  name?: string;
+  ok?: boolean;
+  exitCode?: number;
+  truncated?: true;
 }
 
-function truncate(text: string, maxChars: number): string {
-  if (text.length <= maxChars) return text;
-  return text.slice(0, maxChars) + '…[truncated]';
+export interface HistoryQuery {
+  turn?: number;
+  before_seq?: number;
+  after_seq?: number;
 }
 
-/** Recent user/assistant message rows, newest first, bounded by item/char budgets. */
-export function summarizeMessages(
+export interface HistoryPage {
+  messages: MessageRow[];
+  page: { order: 'asc' | 'desc'; has_more: boolean; next_before_seq?: number; next_after_seq?: number };
+}
+
+/** Exclusive seq cursors keep pages stable when a live session grows between calls. */
+export function historyPage(
   events: readonly SessionEvent[],
   maxItems: number,
   maxChars: number,
-): MessageRow[] {
-  const rows: MessageRow[] = [];
+  query: HistoryQuery = {},
+  detail: 'session' | 'requests' | 'trace' = 'session',
+): HistoryPage {
+  const forward = query.after_seq !== undefined;
+  const messages: MessageRow[] = [];
+  // Only user messages lack a turn. Index them once. Compaction may append
+  // a second copy of a tool result far outside its original turn. Keep the
+  // first seq even if the cursor excludes it, so later pages stay stable.
+  const userTurns = new Map<number, number>();
+  const results = new Set<string>();
+  const copies = new Set<number>();
+  let turn: number | undefined;
   for (const event of events) {
-    if (event.type === 'user/message') {
-      const text = event.data.content
-        .filter((block) => block.type === 'text')
-        .map((block) => block.text)
-        .join('');
-      if (text !== '') rows.push({ seq: event.seq, time: new Date(event.time).toISOString(), role: 'user', text: truncate(text, maxChars) });
-    } else if (event.type === 'assistant/message') {
-      const text = event.data.message.content
-        .filter((block) => block.type === 'text')
-        .map((block) => block.text)
-        .join('');
-      if (text !== '') rows.push({ seq: event.seq, time: new Date(event.time).toISOString(), role: 'assistant', text: truncate(text, maxChars) });
+    if (event.type === 'turn/start') turn = event.data.turn;
+    if (event.type === 'turn/end') turn = undefined;
+    if (event.type === 'user/message' && turn !== undefined) userTurns.set(event.seq, turn);
+    if (detail === 'trace' && event.type === 'tool/result') {
+      const key = JSON.stringify([event.data.turn, event.data.step, event.data.message.source.callId]);
+      if (results.has(key)) copies.add(event.seq);
+      else results.add(key);
     }
   }
-  return rows.slice(-maxItems).reverse();
+
+  let hasMore = false;
+  let remaining = Math.max(32000, maxChars);
+  for (let i = forward ? 0 : events.length - 1; i >= 0 && i < events.length; i += forward ? 1 : -1) {
+    const event = events[i];
+    if (query.before_seq !== undefined && event.seq >= query.before_seq) continue;
+    if (query.after_seq !== undefined && event.seq <= query.after_seq) continue;
+    if (event.type !== 'user/message' && event.type !== 'assistant/message'
+      && !(detail === 'trace' && (event.type === 'tool/call' || event.type === 'tool/result'))) continue;
+    if (detail === 'requests' && event.type !== 'user/message') continue;
+    if (copies.has(event.seq)) continue;
+    const rowTurn = event.type === 'user/message' ? userTurns.get(event.seq) : event.data.turn;
+    if (query.turn !== undefined && rowTurn !== query.turn) continue;
+    let text: string;
+    let fields: Omit<MessageRow, 'seq' | 'time' | 'text'>;
+    if (event.type === 'tool/call') {
+      text = event.data.arguments;
+      fields = { role: 'tool_call', call_id: event.data.callId, name: event.data.name };
+    } else if (event.type === 'tool/result') {
+      const data = event.data;
+      text = resultTextOf(data);
+      fields = { role: 'tool_result', call_id: data.message.source.callId, ...toolResultOutcome(data) };
+    } else {
+      if (event.type === 'user/message' && event.data.source?.kind !== 'user') continue;
+      const message = event.type === 'user/message' ? event.data : event.data.message;
+      text = message.content.filter(block => block.type === 'text').map(block => block.text).join('');
+      if (!text.trim()) continue;
+      fields = { role: event.type === 'user/message' ? 'user' : 'assistant' };
+    }
+    const size = Math.min(text.length, maxChars);
+    if (messages.length >= maxItems || size > remaining) { hasMore = true; break; }
+    remaining -= size;
+    messages.push({
+      seq: event.seq, time: new Date(event.time).toISOString(),
+      ...(rowTurn === undefined ? {} : { turn: rowTurn }), ...fields,
+      text: truncate(text, maxChars), ...(text.length > maxChars ? { truncated: true } : {}),
+    });
+  }
+  const cursor = messages.at(-1)?.seq;
+  return {
+    messages,
+    page: {
+      order: forward ? 'asc' : 'desc', has_more: hasMore,
+      ...(!hasMore || cursor === undefined ? {} : forward ? { next_after_seq: cursor } : { next_before_seq: cursor }),
+    },
+  };
+}
+
+export function summarizeMessages(events: readonly SessionEvent[], maxItems: number, maxChars: number): MessageRow[] {
+  return historyPage(events, maxItems, maxChars).messages;
 }
 
 /** Last event timestamp (ms) or undefined for an empty log. */

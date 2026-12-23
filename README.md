@@ -29,66 +29,73 @@ npm run build
 dsh plugin --profile web add /path/to/this/tree
 ```
 
-The profile pins `dsh-dot-mcp` as a `link:` dependency, so rebuilding this tree
-refreshes it; the host must recompose (reload/restart) to load new code. This
-tree is **v1.4.0**, tested on DSH **0.3.0-rc.4** (the npm latest) with
-**cordis 4.2.1** and **schemastery 3.20.1**. Compatibility is declared once, in
-`engines.dsh` (`^0.3.0-rc.2`) — the floor stays at the host we were running when
-the contract was written; the tested baseline may be newer, never older. The
-host ignores `@deepseek-ai/dsh-*` peers when that field is present, and npm
-cannot resolve prerelease peer ranges anyway.
+The profile links this checkout. Rebuild after edits and reload the plugin
+in DSH to load the new code. **v1.5.0** was tested with a local DSH
+**0.3.0-rc.2** checkout and the **0.3.0-rc.4** package. The compatibility
+range is declared in `engines.dsh` (`^0.3.0-rc.2`).
 
-Since 0.3 the host builds sessions through `ctx.sessionData` and
-`ctx.sessionStore`, and agents through `ctx.agents`; the bridge uses those
-directly rather than any private registry.
-
-## The tools: 13 served, 15 available
+## Using the bridge
 
 A deployment serves **one of two surfaces** (config `surface`, switchable live
 from the settings panel):
 
 | Surface | Tools | `tools/list` | For |
 | --- | --- | --- | --- |
-| `core` (default) | **13** | 10,007 chars · ≈2.8k tokens | one door per intent |
-| `full` | **15** | 11,077 chars · ≈3.1k tokens | + delivery receipt, plaintext credentials |
+| `core` (default) | **13** | 8,393 chars · ≈2.3k tokens | one door per intent |
+| `full` | **15** | 9,463 chars · ≈2.6k tokens | + delivery receipt, plaintext credentials |
 
-Every door carries MCP **annotations**: the 8 readers say `readOnlyHint: true`
-(safe to auto-approve), additive writes say `destructiveHint: false`, the one
-idempotent stop says `idempotentHint: true`, and the two decisive doors
-(`dsh_approve`, `dsh_tool_call`) stay all-default. Only flags that differ from
-the spec defaults are sent, so the hints cost ~1.1 kB not ~2.5 kB.
+The bridge keeps read-only tools separate from actions so clients can apply
+MCP permission hints independently. DSH decides which operations require
+approval.
 
-The surface is a **permission** surface, not a display filter: a name outside it
-is not registered, so calling it returns `-32602 not found`. `dsh_health` reports
-`surface.tier`, the served count, a `tools_sha256` and a `replacements` map
-(full-only name → the core door that owns the same verb).
+Compare the client's tool list with `dsh_health.surface.tools` after an upgrade.
+A stale client can list names the server rejects with `-32602`. Refresh the
+client's MCP catalog or reconnect if they differ. The name hash alone cannot
+detect changed parameters. Check `bridge.version` and `bridge.artifact_sha256` too.
 
-- **Native DSH tools** — `dsh_tools` lists what this session's agent can call
-  right now (`ctx.tools.getAll(agent)`: the session's own tool root, not a global
-  registry), and `dsh_tool_call` runs one through the host executor — pre-execute
-  policy, approvals, guards and output validation all still apply. A parked
-  approval is answered with `dsh_approve` as usual.
-- **Sessions** — create, list (with `query`/`state`/`updated_after` search),
-  inspect (`dsh_get_task_status`, `detail=session` for messages), continue,
-  cancel; `dsh_message_status` (delivery receipt) is `full`-only.
-- **Native goals** — every verb maps onto the host's own GoalService. One door:
-  `dsh_control_goal` with `action=start|revise|pause|resume|stop` (1.4.0).
-  start needs `workspace` + `goal`; revise edits objective/rounds; pause parks;
-  resume re-arms; stop clears (idempotent). The old goal doors (`dsh_start_goal`,
-  `dsh_update_goal`, `dsh_stop_goal`) and the 1.0-era aliases are gone.
-- **Waiting is the caller's job** — the two wait doors are gone in 1.3.0
-  (`dsh_wait_goal`, `dsh_wait_until_action_required`). Poll
-  `dsh_get_task_status`: `next.recommendation` says `wait` / `approve` /
-  `answer` / `send_message` / `done`, `next.waiting_on` names the blocker,
-  `waiting` carries approval/question ids, `goal.phase` is goal progress.
-- **Human in the loop** — approvals and questions park verbatim for the remote
-  driver while the host GUI is absent, and settle through `dsh_approve` /
-  `dsh_answer_question`; the bridge keeps no policy of its own.
-- **Evidence** — `dsh_get_result` (detail tiers + `total_max_chars` total
-  budget), snapshot markers on the two read paths, `dsh_health`;
-  `dsh_credential_status` is `full`-only and returns plaintext secrets.
-- **Workspace boundary** — one mutable session per workspace, idempotent
-  `request_id` retries, no process killing on cancel.
+### Picking up a session by ID
+
+| What you need | Call with `session_id` |
+| --- | --- |
+| Current blockers, next action, goal | `dsh_get_task_status` |
+| The user's own requests | `dsh_get_task_status` with `detail="requests"` |
+| Dialogue without host reminders | `dsh_get_task_status` with `detail="session"` |
+| What ran in turn 2 | `dsh_get_task_status` with `detail="trace", turn=2` |
+| Turn 2 outcome, files and errors | `dsh_get_result` with `turn=2` |
+
+History starts newest first. Pass `page.next_before_seq` as `before_seq` to
+go back, or `snapshot.last_event_seq` as `after_seq` for later events in
+ascending order. Follow `page.next_after_seq` while `page.has_more` is true.
+Use one cursor at a time and keep the same filter. Each page bounds both row
+count and text. A `truncated` row can be reread with a larger `max_chars`.
+Trace calls carry argument JSON in `text`. Pair calls and results by turn
+and `call_id`. File paths are those named by edit tools. Shell writes need
+inspection of the trace.
+
+The `turn` filter on status applies to history only. Top-level status and
+`next` always describe the session now. For a historical verdict use
+`dsh_get_result(turn=...)`. Omit `turn` for the latest turn and the current
+goal projection.
+
+### Starting and controlling work
+
+Call `dsh_health(options=true)` for the preset and model catalog. Supply
+`preset` or a `provider` and `model` pair to `dsh_create_session` when
+overriding defaults. For a goal on that session, pass its id and workspace to
+`dsh_control_goal(action="start", ...)`. A goal's `read_only` flag only affects
+workspace locking. DSH retains control of permissions and sandboxing.
+
+| Intent | Tool |
+| --- | --- |
+| Find a workspace or session | `dsh_list_workspaces` and `dsh_list_sessions` |
+| Start a session or continue one | `dsh_create_session` or `dsh_send_message` |
+| Start, revise, pause, resume or stop a goal | `dsh_control_goal` with the matching `action` |
+| Cancel a single turn | `dsh_cancel_task`. External jobs may keep running. |
+| Check progress | Poll `dsh_get_task_status`. Read `next.recommendation`, `waiting` and `goal.phase`. |
+| Reply to a pending request | `dsh_approve` for one permission decision or `dsh_answer_question` for one answer |
+| Discover live DSH tools | `dsh_tools(brief=true)` for names, then `dsh_tools(name=...)` for one schema |
+| Execute a native tool | `dsh_tool_call` through the DSH executor, including its guards and approvals |
+| Check delivery on full | `dsh_message_status` with the original `request_id` and `session_id` |
 
 The full tool effect matrix, module ownership and wire vocabulary live in
 [ARCHITECTURE.md](ARCHITECTURE.md); the frozen tool names the real-boundary
@@ -96,8 +103,18 @@ tiers assert are in `test/integration/frozen-wire.mjs`.
 
 ## Configuration
 
+Both surfaces gain one additional tool, `dsh_add_workspace(path)`, only when
+the host configures `workspaceRoots`. This file-only setting accepts an array
+of existing absolute directories. For example, set
+`workspaceRoots: ["/home/me/projects"]` on the `dot-mcp` row and reload the
+plugin. Registration resolves symlinks and calls DSH's registry for a real
+directory inside a configured root. It never creates directories. Removing
+a root disables future registration there and leaves existing registrations
+intact. Sessions and goals never register paths implicitly.
+
 | Key | Default | Meaning |
 | --- | --- | --- |
+| `workspaceRoots` | `[]` | optional workspace registration roots |
 | `transport` | `http` | `http` (Streamable HTTP) or `stdio` |
 | `host` / `port` | `127.0.0.1` / `3456` | bind; non-loopback is refused unconditionally |
 | `resultMaxChars` / `resultMaxItems` | `8000` / `50` | tool-result caps |
@@ -129,16 +146,16 @@ stay file-only by design — changing a listener always needs a restart.
 
 ## Verification tiers
 
-Measured on the DSH 0.3.0-rc.4 baseline: 299 unit tests green, and the packed
+Measured on the DSH 0.3.0-rc.4 baseline: 307 unit tests green, and the packed
 release lane green against the real host (both integration lanes).
 
 | Tier | Command | What it proves |
 | --- | --- | --- |
-| Unit | `npm test` | 299 tests: synthetic contexts, isolated host-service fixtures |
+| Unit | `npm test` | 307 tests: synthetic contexts, isolated host-service fixtures |
 | Release | `npm run test:release` | packs this tree, installs the tarball + official `dsh@0.3.0-rc.4` into a throwaway dir, runs the CLI lane and the real-host lane |
 | Live | `BRIDGE_DSH_DIR=... npm run test:live` | boots a real harness checkout and asserts the served `core` vocabulary |
 | Probe | `npm run probe -- --expect-sha <sha>` | read-only live check: prints the artifact identity first, asserts the running code is the build you published |
-| Golden | `npm run test:golden` | drives the frozen doors over the real wire against a living **`full`-surface** test instance (0.9.x last measured: 87 pass · 0 fail; the 1.4.0 15-door surface is covered by the unit and release lanes) |
+| Golden | `npm run test:golden` | drives the frozen doors over the real wire against a living **`full`-surface** test instance (0.9.x last measured: 87 pass · 0 fail; the 1.5.0 15-door surface is covered by the unit and release lanes) |
 
 ## License
 

@@ -151,7 +151,30 @@ in-memory events, cold sessions are inspected from the persisted log, and every
 list is budgeted (`sessionMaxItems/Chars`, `resultMaxItems/Chars`). There is no
 blocking verb and no bridge-side loop since 1.3.0: the caller polls
 `dsh_get_task_status`, whose `next.recommendation` / `next.waiting_on` encode
-the verdict — **a parked ask always wins** (see §3).
+the verdict — **a parked ask always wins** (see §3). An active, armed goal
+reports `wait` even when the last turn has finished and the inbox is empty.
+
+The default status path reads the last todo snapshot without folding shell
+commands. The `requests`, `session` and `trace` views add bounded history.
+Only `source.kind=user` contributes user text. Assistant text excludes
+reasoning blocks. Trace also exposes tool calls and results, deduplicating
+compaction copies by turn, step and call id before applying exclusive cursors.
+Pages default to descending seq. An `after_seq` query advances in ascending
+order. Text is limited per row and in aggregate to max(32,000, max_chars)
+characters of source text per page. Per-row truncation markers and wire
+metadata are additional. Status always describes the live snapshot.
+
+`get_result(turn=N)` slices the native span before deriving its status and
+evidence. The structured provenance identifies the selected turn and omits
+goal ids. Without a turn, the latest-turn result and native goal projection
+remain available. Result reads do not adopt a session for approval handling.
+Unknown turns return `TURN_NOT_FOUND`. A newer start before a matching end
+makes the older span `TURN_INCOMPLETE`.
+
+`health(options=true)` queries the host preset registry and each model
+provider on demand. Session creation validates explicit choices before
+creating the agent. The provider and model are selected through
+`agent.model.select` before the first followup.
 
 ### 2. Goal plane (a 1:1 map, no supervision vocabulary)
 
@@ -316,7 +339,7 @@ Approvals/questions: `APPROVAL_NOT_FOUND`, `APPROVAL_SESSION_MISMATCH`,
 Codes are asserted by name in the unit and real-boundary lanes; they are part
 of the wire contract, not prose.
 
-## Wire contract (frozen at 15 tools)
+## Wire contract (13 core, 15 full, optional registration)
 
 Sessions (4): `create_session, list_sessions, send_message, cancel_task`.
 Goals (1): `control_goal` (`action=start|revise|pause|resume|stop`). Read
@@ -337,6 +360,13 @@ lanes assert set-equality against it (never against `src/`, which could drift
 with the code under test). A deployment serves 13 on `core` or all 15 on
 `full`; an action config naming anything outside the served set fails at call
 time with `not found`.
+
+When the operator configures `workspaceRoots`, either surface gains one
+idempotent additive operation, `dsh_add_workspace`. The registry reuses
+canonical paths. A symlink outside the allowed roots is rejected with
+`WORKSPACE_NOT_ALLOWED`. Ambiguous workspace titles yield
+`WORKSPACE_AMBIGUOUS` with the matching ids. The health report lists enabled
+names in registration order, checked against `tools/list` by the live probe.
 
 ## Verification
 

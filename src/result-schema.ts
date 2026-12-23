@@ -17,8 +17,8 @@ type TestCount = 'total' | 'pass' | 'fail' | 'skip';
 export interface ResultSchema {
   status: BridgeStatus;
   goal: {
-    goal_id: string;
-    revision: number;
+    goal_id?: string;
+    revision?: number;
     phase?: string;
     objective?: string;
     max_goal_rounds?: number;
@@ -58,7 +58,8 @@ export interface ResultSchema {
   warnings: string[];
   provenance: {
     session_id: string;
-    goal_id: string;
+    turn?: number;
+    goal_id?: string;
     originating_step?: string;
   };
 }
@@ -289,6 +290,7 @@ function isoTime(value: string | number | undefined): string | undefined {
 export function buildResultSchema(input: {
   sessionId: string;
   goal?: NativeGoalWire;
+  turn?: number;
   events?: readonly LooseEvent[];
   status: BridgeStatus;
   workspace: string;
@@ -344,8 +346,12 @@ export function buildResultSchema(input: {
   return {
     status: input.status,
     goal: {
-      goal_id: input.goal?.goal_id ?? `goal-${input.sessionId}`,
-      revision: input.goal?.revision ?? 1,
+      // Preserve the old fallback on the default result. A turn-specific
+      // projection never invents a native goal identity or revision.
+      ...(input.turn === undefined ? {
+        goal_id: input.goal?.goal_id ?? `goal-${input.sessionId}`,
+        revision: input.goal?.revision ?? 1,
+      } : {}),
       ...(input.goal?.phase === undefined ? {} : { phase: input.goal.phase }),
       ...(input.goal?.objective === undefined ? {} : { objective: input.goal.objective }),
       ...(input.goal?.max_goal_rounds === undefined ? {} : { max_goal_rounds: input.goal.max_goal_rounds }),
@@ -373,7 +379,9 @@ export function buildResultSchema(input: {
     warnings,
     provenance: {
       session_id: input.sessionId,
-      goal_id: input.goal?.goal_id ?? `goal-${input.sessionId}`,
+      ...(input.turn === undefined
+        ? { goal_id: input.goal?.goal_id ?? `goal-${input.sessionId}` }
+        : { turn: input.turn }),
       ...(input.originatingStep === undefined && lastStep === undefined
         ? {}
         : { originating_step: input.originatingStep ?? lastStep }),

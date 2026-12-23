@@ -231,6 +231,14 @@ test('real DSH: explicit setup, V3 read/cold resume, question/approval and teard
     const replacement = await restarted.startGoal({ workspace: 'contract', goal: 'entirely new goal' });
     assert.equal(replacement.session_id, resumed.id);
     assert.notEqual(replacement.goal.goal_id, prior.goal.goal_id);
+    const historical = await restarted.getResult(resumed.id, 500, 'standard', undefined, 2);
+    assert.equal(historical.status, 'completed');
+    assert.equal(historical.result_schema.tests.pass, 7);
+    assert.equal(historical.result_schema.goal?.goal_id, undefined);
+    const trace = await restarted.getTaskStatus(resumed.id, 'trace', 2, 500, { turn: 2 });
+    assert.equal(trace.messages[0].role, 'tool_result');
+    assert.equal(trace.messages[1].call_id, 'old-write-proof');
+    assert.equal(trace.page.has_more, true);
     const freshResult = await restarted.getStructuredResult(resumed.id);
     assert.equal(freshResult.goal.goal_id, replacement.goal.goal_id);
     assert.equal(freshResult.goal.finished_at, undefined);

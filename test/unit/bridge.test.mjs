@@ -453,14 +453,14 @@ function settle(agent) {
   agent.inbox.nextTurn = [];
 }
 
-test('MCP surface exposes every dsh_* door (15 in 1.4.0: 13 core + 2 full-only)', async () => {
+test('MCP surface exposes every dsh_* door (13 core + 2 full-only + opt-in registration)', async () => {
   const src = await import('node:fs');
   // The declaration table owns the count; `mcp.ts` only builds the server now.
   // Since 1.1.0 every row goes through the one generic `door()` helper (one
   // registerTool call), so count the door() calls, not the SDK calls.
   const text = src.readFileSync(new URL('../../src/tools.ts', import.meta.url), 'utf8');
   const count = [...text.matchAll(/\n  door\('/g)].length;
-  assert.equal(count, 15);
+  assert.equal(count, 16);
   assert.equal([...text.matchAll(/server\.registerTool\(/g)].length, 1, 'one registration point (the helper)');
   const surface = src.readFileSync(new URL('../../src/mcp.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(surface, /server\.registerTool\(/, 'declarations belong in tools.ts');

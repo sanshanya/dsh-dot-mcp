@@ -7,7 +7,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { realpath, stat } from 'node:fs/promises';
+import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent, AgentOptions, AgentSetup } from '@deepseek-ai/dsh-agent';
@@ -25,7 +26,7 @@ import type { Workspace } from '@deepseek-ai/dsh-workspace';
 import { liveValue, type ResolvedBridgeConfig } from './config.js';
 import { compare, fingerprint, type Fingerprint } from './code-identity.js';
 import type { BridgeLogger } from './log.js';
-import { isTerminalStatus, type BridgeStatus } from './status.js';
+import { deriveStatus, isTerminalStatus, type BridgeStatus } from './status.js';
 import {
   cachedTitle,
   deriveRowStatus,
@@ -44,12 +45,16 @@ import {
   lastEventTime,
   lastFailureBefore,
   lastTurnSpan,
+  historyPage,
+  latestTodos,
+  foldSessionFacts,
+  type HistoryQuery,
+  type HistoryPage,
   summarizeMessages,
   toolCallsForTurn,
   type MessageRow,
   type ToolCallInfo,
 } from './session-facts.js';
-import { foldSessionFacts } from './session-facts.js';
 import { RequestIdStore } from './request-id-store.js';
 import { MessageReceiptStore, type MessageReceipt } from './message-receipts.js';
 import {
@@ -85,15 +90,15 @@ import {
 } from './shared/surface.js';
 import { inspectCredentials, type CredentialStatus } from './credentials.js';
 import { BRIDGE_NAME, BRIDGE_VERSION } from './version.js';
-import { pathsEqual } from './paths.js';
+import { isPathInsideWorkspace, pathsEqual } from './paths.js';
 
 import { BridgeError } from './errors.js';
 export { BridgeError };
 
 
 /** Stable fingerprint of the names a surface serves, for cache invalidation. */
-function surfaceFingerprint(surface: Surface): string {
-  return createHash('sha256').update(toolsForSurface(surface).join('\n')).digest('hex').slice(0, 16);
+function surfaceFingerprint(names: readonly string[]): string {
+  return createHash('sha256').update(names.join('\n')).digest('hex').slice(0, 16);
 }
 
 export interface HealthReport {
@@ -113,7 +118,7 @@ export interface HealthReport {
   sessions: { live: number; persisted: number; active: number };
   capabilities: {
     transports: string[];
-      workspaceRegistry: boolean;
+    workspaceRegistry: boolean;
     sessionPersistence: boolean;
     agentPresets: boolean;
     userQuestions: boolean;
@@ -152,6 +157,7 @@ export interface HealthReport {
     tier: Surface;
     tool_count: number;
     tools_sha256: string;
+    tools: readonly string[];
     /** Names that exist only on the `full` surface → the core door that owns the verb. */
     replacements: Readonly<Record<string, string>>;
   };
@@ -167,6 +173,9 @@ export interface WorkspaceView {
 }
 
 export interface SessionView {
+  preset?: string;
+  provider?: string;
+  model?: string;
   session_id: string;
   title?: string;
   workspace?: string;
@@ -516,6 +525,26 @@ export class Bridge {
 
   // ── workspace boundary ────────────────────────────────────────────────────
 
+  get workspaceRegistrationEnabled(): boolean {
+    return (this.cfg.workspaceRoots?.length ?? 0) > 0;
+  }
+
+  async addWorkspace(path: string) {
+    const registry = this.ctx.get('workspaceRegistry');
+    if (!registry) throw new BridgeError('WORKSPACE_REGISTRY_UNAVAILABLE', 'No workspace registry');
+    if (!this.workspaceRegistrationEnabled) throw new BridgeError('WORKSPACE_NOT_ALLOWED', 'Registration is disabled');
+    if (!isAbsolute(path)) throw new BridgeError('INVALID_ARGUMENT', 'Use an absolute directory path');
+    const canonical = await realpath(path).catch(() => undefined);
+    if (!canonical || !(await stat(canonical).catch(() => undefined))?.isDirectory()) {
+      throw new BridgeError('INVALID_ARGUMENT', 'Expected an existing directory');
+    }
+    if (!this.cfg.workspaceRoots.some(root => isPathInsideWorkspace(canonical, root))) {
+      throw new BridgeError('WORKSPACE_NOT_ALLOWED', 'Directory is outside the configured workspaceRoots');
+    }
+    const workspace = await registry.create(canonical);
+    return { id: workspace.id, path: workspace.path, title: workspace.title };
+  }
+
   async listWorkspaces(): Promise<WorkspaceView[]> {
     const registry = this.ctx.get('workspaceRegistry');
     if (registry === undefined) {
@@ -546,8 +575,12 @@ export class Bridge {
     if (byId !== undefined) return byId;
     const byPath = all.find((workspace) => pathsEqual(workspace.path, input));
     if (byPath !== undefined) return byPath;
-    const byTitle = all.find((workspace) => workspace.title === input);
-    if (byTitle !== undefined) return byTitle;
+    const byTitle = all.filter((workspace) => workspace.title === input);
+    if (byTitle.length > 1) {
+      throw new BridgeError('WORKSPACE_AMBIGUOUS', 'Several workspaces have this title. Pass an id or path.',
+        { ids: byTitle.map(w => w.id) });
+    }
+    if (byTitle.length === 1) return byTitle[0];
     throw new BridgeError(
       'WORKSPACE_NOT_FOUND',
       `no registered workspace matches "${input}" (checked id, path and title); ` +
@@ -571,6 +604,7 @@ export class Bridge {
       persisted = -1;
     }
     const workspaces = this.ctx.get('workspaceRegistry')?.list() ?? [];
+    const names = toolsForSurface(surface, this.workspaceRegistrationEnabled);
     const dsh = resolveDshVersion();
     const freshness = compare(LIB_DIR, BOOT_CODE);
     return {
@@ -611,8 +645,9 @@ export class Bridge {
       },
       surface: {
         tier: surface,
-        tool_count: toolsForSurface(surface).length,
-        tools_sha256: surfaceFingerprint(surface),
+        tool_count: names.length,
+        tools_sha256: surfaceFingerprint(names),
+        tools: names,
         replacements: TOOL_REPLACEMENTS,
       },
       code: {
@@ -738,26 +773,64 @@ export class Bridge {
     };
   }
 
+  /** Expensive catalogs are opt-in. One unavailable provider cannot hide the rest. */
+  async sessionOptions() {
+    const presets = this.ctx.get('agentPresets');
+    const llm = this.ctx.get('llm');
+    const routes = !llm ? [] : await Promise.all(llm.listProviders().map(async ({ id }) => {
+      try {
+        const models = await llm.listModels(id);
+        return { provider: id, models: models.map(m => m.id) };
+      } catch {
+        return { provider: id, unavailable: true };
+      }
+    }));
+    const { provider, model } = this.agentOptions();
+    return {
+      defaults: { preset: presets?.defaultId, provider, model },
+      presets: (await presets?.list() ?? []).filter(p => p.broken === undefined).map(p => p.id),
+      routes,
+    };
+  }
+
   async createSession(
     workspaceInput: string,
     title?: string,
     initialMessage?: string,
+    options: { preset?: string; provider?: string; model?: string } = {},
   ): Promise<SessionView> {
     const workspace = await this.resolveWorkspace(workspaceInput);
-    return this.workspaceOperations.run(workspace.path, () => this.createSessionInWorkspace(workspace, title, initialMessage));
+    const { preset, provider, model } = options;
+    if (preset !== undefined) {
+      const resolved = await this.ctx.get('agentPresets')?.resolve(preset).catch(() => undefined);
+      if (!resolved || resolved.broken !== undefined) throw new BridgeError('INVALID_ARGUMENT', 'Unknown or unavailable preset');
+    }
+    let route: { provider: string; model: string } | undefined;
+    if (provider !== undefined || model !== undefined) {
+      if (!provider || !model) throw new BridgeError('INVALID_ARGUMENT', 'Pass provider and model together');
+      const llm = this.ctx.get('llm');
+      if (!llm || !await llm.isModelInCatalog(provider, model)) {
+        throw new BridgeError('INVALID_ARGUMENT', 'Unknown provider/model pair');
+      }
+      route = { provider, model };
+    }
+    return this.workspaceOperations.run(workspace.path, () =>
+      this.createSessionInWorkspace(workspace, title, initialMessage, preset, route));
   }
 
   private async createSessionInWorkspace(
     workspace: Workspace,
     title?: string,
     initialMessage?: string,
+    preset?: string,
+    route?: { provider: string; model: string },
   ): Promise<SessionView> {
     const startsTurn = initialMessage !== undefined && initialMessage.trim() !== '';
     if (startsTurn) this.assertMutableWorkspaceAvailable(workspace.path, undefined, {});
     const sessionId = `session-${randomUUID()}`;
     if (startsTurn) await this.takeWorkspaceLock(workspace.path, sessionId, {});
     return this.runReleasingLock(sessionId, 'on-error', async () => {
-      const composition = await this.composeSetupFor(undefined);
+      const composition = await this.composeSetupFor(preset);
       let agent: Agent;
       try {
         const handle = await this.ctx.agents.create({
@@ -770,6 +843,7 @@ export class Bridge {
           setup: composition.setup,
         });
         agent = handle.agent;
+        if (route) agent.model.select(route);
       } catch (error) {
         throw new BridgeError('SESSION_CREATE_FAILED',
           `failed to create DSH session in workspace "${workspace.title}": ${error instanceof Error ? error.message : String(error)}`);
@@ -795,7 +869,8 @@ export class Bridge {
           source: { kind: 'user' },
         }));
       }
-      return await this.viewOf(agent);
+      const created = await this.viewOf(agent);
+      return { ...created, ...(composition.agentPreset ? { preset: composition.agentPreset } : {}), ...route };
     });
   }
 
@@ -1170,9 +1245,26 @@ export class Bridge {
     };
   }
 
-  async getResult(sessionId: string, maxChars?: number, detail: 'summary' | 'standard' | 'full' = 'standard', totalMaxChars?: number): Promise<ResultView> {
-    this.adopt(sessionId);
-    const view = await this.loadView(sessionId);
+  private turnView(view: LoadedView, turn: number): LoadedView {
+    const start = view.events.findIndex(e => e.type === 'turn/start' && e.data.turn === turn);
+    if (start < 0) throw new BridgeError('TURN_NOT_FOUND', `No turn ${turn} in this session`);
+    let end = start + 1;
+    for (; end < view.events.length; end++) {
+      const event = view.events[end];
+      if (event.type === 'turn/start') throw new BridgeError('TURN_INCOMPLETE', `Turn ${turn} has no end event`);
+      if (event.type === 'turn/end' && event.data.turn === turn) { end++; break; }
+    }
+    return { ...view, events: view.events.slice(start, end) };
+  }
+
+  async getResult(
+    sessionId: string, maxChars?: number, detail: 'summary' | 'standard' | 'full' = 'standard',
+    totalMaxChars?: number, turn?: number,
+  ): Promise<ResultView> {
+    const snapshot = await this.loadView(sessionId);
+    // An explicitly selected turn owns its status, files and structured
+    // evidence. Never borrow the current goal, inbox or a later turn's work.
+    const view = turn === undefined ? snapshot : this.turnView(snapshot, turn);
     const span = lastTurnSpan(view.events);
     if (span === undefined) {
       throw new BridgeError('NO_RESULT_YET', `session ${sessionId} has no turn yet; send a message first`);
@@ -1180,7 +1272,9 @@ export class Bridge {
     const chars = maxChars ?? liveValue(this.cfg.resultMaxChars);
     const items = liveValue(this.cfg.resultMaxItems);
     const text = assistantTextForTurn(view.events, span.turn);
-    const status = this.statusOf(sessionId, view);
+    const status = turn === undefined || span.reason === undefined
+      ? this.statusOf(sessionId, view)
+      : deriveStatus({ events: view.events, pendingApprovals: 0, pendingQuestions: 0 });
     const error = span.reason !== undefined && span.reason.kind === 'error'
       ? { code: span.reason.error.code, message: span.reason.error.message }
       : undefined;
@@ -1189,8 +1283,9 @@ export class Bridge {
     // One total, two views: `rawCalls` is the capped list, `totalCalls` the real
     // one. Omission counts and truncation flags both derive from these, so
     // "38 dropped but tool_calls:false" cannot happen again.
-    const totalCalls = toolCallsForTurn(view.events, span.turn, Number.POSITIVE_INFINITY).length;
-    const rawCalls = toolCallsForTurn(view.events, span.turn, detail === 'summary' ? 10 : items);
+    const allCalls = toolCallsForTurn(view.events, span.turn, Number.POSITIVE_INFINITY);
+    const totalCalls = allCalls.length;
+    const rawCalls = allCalls.slice(-(detail === 'summary' ? 10 : items));
     const allFiles = collectChangedFiles(view.events, span.turn);
     const fileLimit = detail === 'summary' ? 5 : detail === 'full' ? Number.POSITIVE_INFINITY : 200;
     const calls = detail === 'full'
@@ -1200,11 +1295,11 @@ export class Bridge {
         return { ...call, arguments: truncate(call.arguments, 500) };
       });
     const files = allFiles.slice(0, fileLimit);
-    const lastFailure = lastFailureBefore(view.events, span.turn);
+    const lastFailure = lastFailureBefore(snapshot.events, span.turn);
     // Keep the raw last-turn view and structured summary on one event snapshot.
     let resultSchema: ResultSchema | undefined;
     if (detail !== 'summary') {
-      try { resultSchema = this.structuredResultOf(sessionId, view); } catch { /* optional projection */ }
+      try { resultSchema = this.structuredResultOf(sessionId, view, turn === undefined ? undefined : { turn, status }); } catch { /* optional projection */ }
     }
     const built: ResultView = {
       session_id: sessionId,
@@ -1294,12 +1389,14 @@ export class Bridge {
           : 'the agent is mid-turn; it continues on its own',
       };
     }
-    if (pendingCount > 0 && armed) {
+    if (armed) {
       return {
         actionable: true,
         waiting_on: 'goal_round',
         recommendation: 'wait',
-        reason: `${pendingCount} queued item(s) will be consumed by the armed goal`,
+        reason: pendingCount > 0
+          ? `${pendingCount} queued item(s) will be consumed by the armed goal`
+          : 'the goal is still active and armed between turns',
       };
     }
     if (pendingCount > 0) {
@@ -1328,7 +1425,7 @@ export class Bridge {
   }
 
   /**
-   * One session read with two projections. `detail='status'` (default) is the
+   * One session read with progressively richer projections. `detail='status'` (default) is the
    * historical task-status shape, byte for byte. `detail='session'` adds the
    * long-form fields the retired `dsh_get_session` served (title, workspace,
    * created_at, agent, bounded messages) — a strict superset, so nothing that
@@ -1341,9 +1438,10 @@ export class Bridge {
    */
   async getTaskStatus(
     sessionId: string,
-    detail: 'status' | 'session' = 'status',
+    detail: 'status' | 'session' | 'requests' | 'trace' = 'status',
     maxItems?: number,
     maxChars?: number,
+    query: HistoryQuery = {},
   ): Promise<{
     session_id: string;
     status: BridgeStatus;
@@ -1360,6 +1458,7 @@ export class Bridge {
     created_at?: string;
     agent?: { status: 'idle' | 'running'; inbox: { nextTurn: number; nextStep: number } };
     messages?: MessageRow[];
+    page?: HistoryPage['page'];
     todos?: { content: string; status: string }[];
     goal?: NativeGoalWire;
     /** Why the session sits where it sits, and what the caller should do (0.9.1). */
@@ -1373,28 +1472,37 @@ export class Bridge {
     /** Read snapshot markers (P1-03): pair this call's fields by revision. */
     snapshot: { observed_at: string; last_event_seq?: number };
   }> {
+    if (query.before_seq !== undefined && query.after_seq !== undefined) {
+      throw new BridgeError('INVALID_ARGUMENT', 'Use either before_seq or after_seq');
+    }
+    if (detail === 'status' && Object.values(query).some(v => v !== undefined)) {
+      throw new BridgeError('INVALID_ARGUMENT', 'Use detail=session, requests or trace to page or select a turn');
+    }
     const view = await this.loadView(sessionId);
+    if (query.turn !== undefined && !view.events.some(e => e.type === 'turn/start' && e.data.turn === query.turn)) {
+      throw new BridgeError('TURN_NOT_FOUND', `No turn ${query.turn} in this session`);
+    }
     const status = this.statusOf(sessionId, view);
     this.releaseWorkspaceIfTerminal(sessionId, status);
     const pending = pendingOf(view.agent, view.events);
     const span = lastTurnSpan(view.events);
     const extras = this.sessionExtras(sessionId, view.events);
+    const title = detail === 'status' ? undefined : titleOf(view, this.ctx.sessionTitle);
     const session =
-      detail !== 'session'
+      detail === 'status'
         ? {}
         : {
-            ...(titleOf(view, this.ctx.sessionTitle) === undefined
-              ? {}
-              : { title: titleOf(view, this.ctx.sessionTitle) as string }),
+            ...(title === undefined ? {} : { title }),
             ...(view.header.cwd === undefined ? {} : { workspace: view.header.cwd }),
             created_at: iso(view.header.createdAt),
             ...(view.agent === undefined
               ? {}
               : { agent: { status: view.agent.status, inbox: { nextTurn: pending.nextTurn, nextStep: pending.nextStep } } }),
-            messages: summarizeMessages(
+            ...historyPage(
               view.events,
               maxItems ?? liveValue(this.cfg.sessionMaxItems),
               maxChars ?? liveValue(this.cfg.sessionMaxChars),
+              query, detail,
             ),
           };
     const waiting = this.relays.waitingFor(sessionId, view.events);
@@ -1441,10 +1549,10 @@ export class Bridge {
     todos?: { content: string; status: string }[];
     goal?: NativeGoalWire;
   } {
-    const facts = foldSessionFacts(events);
+    const todos = latestTodos(events);
     const native = nativeGet(this.goalHost(), sessionId);
     return {
-      ...(facts.todos === undefined ? {} : { todos: facts.todos }),
+      ...(todos === undefined ? {} : { todos }),
       ...(native === undefined ? {} : { goal: nativeGoalWire(sessionId, native) }),
     };
   }
@@ -1551,22 +1659,22 @@ export class Bridge {
   }
 
   async getStructuredResult(sessionId: string): Promise<ResultSchema> {
-    this.adopt(sessionId);
     return this.structuredResultOf(sessionId, await this.loadView(sessionId));
   }
 
-  private structuredResultOf(sessionId: string, view: LoadedView): ResultSchema {
-    const native = nativeGet(this.goalHost(), sessionId);
+  private structuredResultOf(sessionId: string, view: LoadedView, selected?: { turn: number; status: BridgeStatus }): ResultSchema {
+    const native = selected === undefined ? nativeGet(this.goalHost(), sessionId) : undefined;
     const goal = native === undefined ? undefined : nativeGoalWire(sessionId, native);
     const events = selectResultEvents(view.events, goal);
     return buildResultSchema({
       sessionId,
       ...(goal === undefined ? {} : { goal }),
       events,
-      status: this.statusOf(sessionId, view),
+      turn: selected?.turn,
+      status: selected?.status ?? this.statusOf(sessionId, view),
       workspace: view.header.cwd ?? '',
       evidenceIds: derivedEvidenceIds(sessionId, events),
-      credentialRefs: this.getCredentialStatus()
+      credentialRefs: selected ? [] : this.getCredentialStatus()
         .filter((item) => item.credentialAvailable)
         .map((item) => item.credentialRef),
       // Provenance is derived from these scoped facts, never another session's

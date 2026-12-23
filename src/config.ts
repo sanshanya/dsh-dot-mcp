@@ -1,4 +1,5 @@
-import { join } from 'node:path';
+import { realpathSync, statSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import { isIP } from 'node:net';
 import { isVolatile, type Volatile } from '@deepseek-ai/cosmokit';
 import z from '@deepseek-ai/schemastery';
@@ -24,13 +25,15 @@ export const ConfigSchema = z.object({
   host: z.string().default(CONFIG_DEFAULTS.host),
   /** Bind port for the Streamable HTTP server. */
   port: z.number().min(1).max(65535).default(CONFIG_DEFAULTS.port),
+  /** Existing absolute roots under which the caller may register a workspace. */
+  workspaceRoots: z.array(z.string()).default([]),
   /** Max characters of assistant text returned by dsh_get_result. Volatile: live-editable from the DSH settings UI. */
   resultMaxChars: z.number().default(CONFIG_DEFAULTS.resultMaxChars).volatile(),
   /** Max tool calls returned by dsh_get_result. Volatile: live-editable from the DSH settings UI. */
   resultMaxItems: z.number().default(CONFIG_DEFAULTS.resultMaxItems).volatile(),
-  /** Max message rows returned by dsh_get_session. Volatile: live-editable from the DSH settings UI. */
+  /** Max message rows returned by dsh_get_task_status. Volatile: live-editable from the DSH settings UI. */
   sessionMaxItems: z.number().default(CONFIG_DEFAULTS.sessionMaxItems).volatile(),
-  /** Max characters per message text returned by dsh_get_session. Volatile: live-editable from the DSH settings UI. */
+  /** Max characters per message text returned by dsh_get_task_status. Volatile: live-editable from the DSH settings UI. */
   sessionMaxChars: z.number().default(CONFIG_DEFAULTS.sessionMaxChars).volatile(),
   /** Log verbosity: debug | info | warn | error. Volatile: live-editable from the DSH settings UI. */
   logLevel: z.union([z.const('debug'), z.const('info'), z.const('warn'), z.const('error')]).default(CONFIG_DEFAULTS.logLevel).volatile(),
@@ -50,8 +53,7 @@ export const ConfigSchema = z.object({
   enabled: z.boolean().default(CONFIG_DEFAULTS.enabled).volatile(),
   /**
    * Tool surface served by `tools/list`. `core` (default) is one door per
-   * intent; `full` adds the goal aliases, the long-form session inspector and
-   * the diagnostic doors. This is a PERMISSION surface: a name outside it is
+   * intent; `full` adds the diagnostic doors. This is a PERMISSION surface: a name outside it is
    * not registered, so calling it returns `-32602 not found`.
    * Volatile: switching takes effect on the next `tools/list` (HTTP is
    * stateless and builds a server per request); stdio needs a restart.
@@ -71,6 +73,7 @@ export function liveValue<T>(value: VolatileConfig<T>): T {
 
 /** Input shape accepted from the cordis row config (schema parse side; marked fields arrive Volatile-wrapped at runtime). */
 export interface BridgeConfigInput {
+  workspaceRoots?: string[];
   transport?: 'http' | 'stdio';
   host?: string;
   port?: number;
@@ -86,6 +89,7 @@ export interface BridgeConfigInput {
 
 /** Fully resolved configuration. Volatile fields keep their live handles; read them through `liveValue`. */
 export interface ResolvedBridgeConfig {
+  workspaceRoots: string[];
   transport: 'http' | 'stdio';
   host: string;
   port: number;
@@ -161,7 +165,12 @@ export function resolveConfig(
   if (transport === 'http' && !isLoopbackHost(host)) {
     throw new Error(`non-loopback HTTP listeners are refused: ${host}`);
   }
+  const workspaceRoots = (input.workspaceRoots ?? []).map(path => {
+    if (!isAbsolute(path) || !statSync(path).isDirectory()) throw new Error('workspaceRoots requires absolute directories');
+    return realpathSync.native(path);
+  });
   return {
+    workspaceRoots,
     transport,
     host,
     port: input.port ?? CONFIG_DEFAULTS.port,

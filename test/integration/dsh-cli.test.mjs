@@ -131,11 +131,17 @@ test('isolated official Web CLI loads bridge, preserves auth/origin and serves M
     assert.equal(healthData.capabilities.agentPresets, true);
     assert.equal(healthData.capabilities.webSurface, true);
     assert.equal(healthData.capabilities.userQuestions, true);
-    stage = 'MCP create with real preset registry';
+    assert.deepEqual(healthData.surface.tools, tools.tools.map(t => t.name));
+    assert.equal(healthData.create_options, undefined);
+    stage = 'MCP catalog and create with real preset registry';
+    const catalog = resultOf(await client.callTool({ name: 'dsh_health', arguments: { options: true } }));
+    assert.ok(catalog.create_options.presets.includes('bridge-contract'));
+    assert.equal(catalog.create_options.defaults.preset, 'bridge-contract');
     const created = resultOf(await client.callTool({ name: 'dsh_create_session', arguments: {
-      workspace: 'Bridge contract workspace', title: 'Isolated preset contract',
+      workspace: 'Bridge contract workspace', title: 'Isolated preset contract', preset: 'bridge-contract',
     } }));
     assert.ok(created.session_id);
+    assert.equal(created.preset, 'bridge-contract');
     assert.equal(created.status, 'idle');
     stage = 'MCP get created session';
     // 0.9.0: the long-form inspector merged into the task-status door. The

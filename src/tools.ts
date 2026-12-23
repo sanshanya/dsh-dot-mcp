@@ -5,19 +5,8 @@
  * row holds state — this file is the wire contract's source side, and
  * `test/integration/frozen-wire.mjs` is its literal side.
  *
- * Two surfaces share this table (`src/shared/surface.ts`):
- *   core  — one door per intent (17). The default.
- *   full  — core plus the four goal aliases, the long-form session inspector,
- *           the delivery receipt and the plaintext credential dump (24).
- * A surface is a permission surface: names outside it are never registered, so
- * the SDK answers `-32602 not found` for them.
- *
- * Every row is one `door()` call: surface gate, MCP annotations, error
- * envelope, and the handler whose `args` type is inferred from the schema.
- * Descriptions are budgeted (test/fixtures/surface-budget.json): a description
- * over 260 chars or a tool over 1,400 fails the suite. They exist to make the
- * first tool choice correct — keep the discriminating "when to use this instead
- * of that" clause, drop the prose around it.
+ * Each tool has a single permission class. Workspace registration is an
+ * independent opt-in for either surface. Budget tests measure tools/list.
  */
 import type { McpServer, ToolCallback } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
@@ -25,7 +14,7 @@ import { z } from 'zod';
 import type { Bridge } from './bridge.js';
 import { safe } from './mcp-result.js';
 import { BridgeError } from './errors.js';
-import { visibleUnder, type Surface } from './shared/surface.js';
+import { toolsForSurface, type Surface } from './shared/surface.js';
 
 /**
  * MCP tool annotations — hints, never permissions. Clients use them to decide
@@ -34,7 +23,7 @@ import { visibleUnder, type Surface } from './shared/surface.js';
  *
  * Only flags that DIFFER from the spec defaults are sent (readOnly=false,
  * destructive=true, idempotent=false, openWorld=true):
- *   READ — the 11 readers: safe to auto-approve, same answer for the same args.
+ *   READ — readers: safe to auto-approve, same answer for the same args.
  *   ADD  — starts or answers work: additive (never deletes), otherwise default.
  *   STOP — idempotent cancel: repeating it changes nothing.
  *   DECIDE (approve, native tool call) — all defaults already say "destructive,
@@ -46,8 +35,7 @@ const STOP = { idempotentHint: true };
 
 /** Register the tools of one surface on one server, each mapped onto one Bridge verb. */
 export function registerBridgeTools(server: McpServer, bridge: Bridge, surface: Surface = 'core'): void {
-  // `core` is a subset of `full`, so only the full-only doors need a guard.
-  const on = (name: string): boolean => visibleUnder(name, surface);
+  const enabled = toolsForSurface(surface, bridge.workspaceRegistrationEnabled);
 
   /** One door: surface gate, annotations, error envelope. `args` is inferred from the schema. */
   const door = <S extends z.ZodType>(
@@ -55,44 +43,45 @@ export function registerBridgeTools(server: McpServer, bridge: Bridge, surface: 
     description: string, inputSchema: S,
     run: (args: z.infer<S>) => Promise<unknown>,
   ): void => {
-    if (!on(name)) return;
+    if (!enabled.includes(name)) return;
     server.registerTool(name, { title, description, inputSchema, annotations }, safe(run) as unknown as ToolCallback<S>);
   };
 
-  door('dsh_health', 'DSH bridge health', READ,
-    'Bridge and DSH runtime status: versions, session counts, capability flags, and the active ' +
-    'tool surface (tier, tool count, tools hash).',
-    z.object({}),
-    async () => bridge.health(surface));
+  door('dsh_health', 'Bridge health', READ,
+    'Versions, activity and actual tool names. Set options=true for session presets and provider/model choices.',
+    z.object({ options: z.boolean().optional() }),
+    async ({ options }) => ({
+      ...await bridge.health(surface),
+      ...(options ? { create_options: await bridge.sessionOptions() } : {}),
+    }));
 
-  door('dsh_list_workspaces', 'List registered workspaces', READ,
-    'List workspaces DSH already registered. Sessions and goals can only be created inside ' +
-    'these; arbitrary paths are never opened or auto-registered.',
-    z.object({}),
-    async () => bridge.listWorkspaces());
+  door('dsh_list_workspaces', 'Workspaces', READ,
+    'Registered workspaces for sessions and goals. Use id, path or unique title.',
+    z.object({}), async () => bridge.listWorkspaces());
 
-  door('dsh_create_session', 'Create a DSH session', ADD,
-    'Create a DSH agent session inside a registered workspace. The agent starts immediately; ' +
-    'initial_message begins the first turn now. Returns the stable session_id.',
-    z.object({
-      workspace: z.string().min(1).describe('Workspace id, path or title from dsh_list_workspaces'),
-      title: z.string().optional().describe('Optional display title'),
-      initial_message: z.string().optional().describe('Optional first message; starts a turn now'),
+  door('dsh_create_session', 'New session', ADD,
+    'Open a registered workspace. initial_message starts a turn. Optional preset and provider+model from dsh_health(options=true).',
+    z.strictObject({
+      workspace: z.string().min(1),
+      title: z.string().optional(),
+      initial_message: z.string().optional(),
+      preset: z.string().min(1).optional(),
+      provider: z.string().min(1).optional(),
+      model: z.string().min(1).optional(),
     }),
-    async (args) =>
-      bridge.createSession(args.workspace, args.title, args.initial_message));
+    async ({ workspace, title, initial_message, ...options }) =>
+      bridge.createSession(workspace, title, initial_message, options));
 
-  door('dsh_list_sessions', 'List DSH sessions', READ,
-    'List sessions (live + persisted), newest first. Returns {sessions, page}; page.has_more and ' +
-    'page.next_offset tell you whether another page exists, so no empty-page probe is needed.',
+  door('dsh_list_sessions', 'Find sessions', READ,
+    'Newest created first. Filter by workspace, title substring (query) or ISO updated_after. Continue via page.next_offset.',
     z.object({
-      limit: z.number().int().min(1).max(100).optional().describe('Max rows 1-100 (default 50)'),
-      offset: z.number().int().min(0).optional().describe('Skip N rows (default 0)'),
-      workspace: z.string().optional().describe('Filter to one workspace'),
-      query: z.string().optional().describe('Substring match on titles'),
-      title_exact: z.string().optional().describe('Exact title match'),
-      state: z.enum(['live', 'persisted', 'all']).optional().describe('live = agent attached; persisted = cold'),
-      updated_after: z.string().optional().describe('ISO time; unknown updated_at is excluded'),
+      limit: z.number().int().min(1).max(100).optional(),
+      offset: z.number().int().min(0).optional(),
+      workspace: z.string().optional(),
+      query: z.string().optional(),
+      title_exact: z.string().optional(),
+      state: z.enum(['live', 'persisted', 'all']).optional().describe('live = attached, persisted = cold'),
+      updated_after: z.string().optional(),
     }),
     async (args) => {
       const limit = Math.min(Math.max(args.limit ?? 50, 1), 100);
@@ -123,19 +112,15 @@ export function registerBridgeTools(server: McpServer, bridge: Bridge, surface: 
       };
     });
 
-  door('dsh_send_message', 'Send a message to a DSH session', ADD,
-    'Continue an EXISTING session: joins its durable log and agent loop. mode=queue (default) ' +
-    'next turn, steer at a step boundary, interrupt aborts the active turn.',
+  door('dsh_send_message', 'Continue session', ADD,
+    'Queue a turn (default), steer at next step or interrupt the active turn. Reuse request_id for safe retries.',
     z.object({
       session_id: z.string().min(1),
       message: z.string().min(1).max(20000),
-      mode: z.enum(['queue', 'steer', 'interrupt']).optional()
-        .describe('queue (default), steer at a step boundary, interrupt aborts the turn'),
-      request_id: z.string().min(1).max(200).optional()
-        .describe('Idempotency key: same key + message is not dispatched twice'),
+      mode: z.enum(['queue', 'steer', 'interrupt']).optional(),
+      request_id: z.string().min(1).max(200).optional(),
     }),
-    async (args) =>
-      bridge.sendMessage(args.session_id, args.message, args.request_id, args.mode));
+    async (args) => bridge.sendMessage(args.session_id, args.message, args.request_id, args.mode));
 
   door('dsh_message_status', 'Delivery receipt of a sent message', READ,
     'Persisted receipt of a dsh_send_message request_id. state=accepted means exactly one ' +
@@ -147,45 +132,38 @@ export function registerBridgeTools(server: McpServer, bridge: Bridge, surface: 
     async (args) =>
       bridge.messageStatus(args.session_id, args.request_id));
 
-  door('dsh_get_task_status', 'Task status of one session', READ,
-    'Session status, pending inbox, waiting approvals/questions with ids, todos and goal phase. ' +
-    'completed describes the LAST TURN only; goal progress is goal.phase. detail=session adds ' +
-    'title, workspace and messages. next.recommendation says what to do next.',
-    z.object({
+  door('dsh_get_task_status', 'Status and history', READ,
+    'Poll next, waiting ids and goal.phase. completed = last turn only. Use detail=requests (user only), session (dialogue) or trace (+tools). Filter history by turn. Page older via before_seq, newer via after_seq.',
+    z.strictObject({
       session_id: z.string().min(1),
-      detail: z.enum(['status', 'session']).optional()
-        .describe('status (default) = status projection; session adds title, workspace, messages'),
-      max_items: z.number().int().min(1).max(200).optional()
-        .describe('Max message rows when detail=session (default 20)'),
-      max_chars: z.number().int().min(100).max(100000).optional()
-        .describe('Max chars per message when detail=session (default 4000)'),
+      detail: z.enum(['status', 'session', 'requests', 'trace']).optional(),
+      turn: z.number().int().min(1).optional(),
+      before_seq: z.number().int().min(0).optional(),
+      after_seq: z.number().int().min(0).optional(),
+      max_items: z.number().int().min(1).max(200).optional(),
+      max_chars: z.number().int().min(100).max(100000).optional().describe('Per row'),
     }),
-    async (args) =>
-      bridge.getTaskStatus(args.session_id, args.detail, args.max_items, args.max_chars));
+    async ({ session_id, detail, max_items, max_chars, ...query }) =>
+      bridge.getTaskStatus(session_id, detail, max_items, max_chars, query));
 
-  door('dsh_get_result', 'Final result of the last turn', READ,
-    'Last turn\'s assistant text, status, tool calls, changed files and error. ' +
-    'detail=summary|standard|full; total_max_chars caps the whole payload (see truncated.total).',
-    z.object({
+  door('dsh_get_result', 'Turn result', READ,
+    'Assistant text, tool calls, edit paths and errors. Omit turn for latest. total_max_chars budgets the response. Check truncated.',
+    z.strictObject({
       session_id: z.string().min(1),
-      max_chars: z.number().int().min(100).max(100000).optional().describe('Max chars of assistant text'),
-      detail: z.enum(['summary', 'standard', 'full']).optional()
-        .describe('summary (leanest) | standard (default) | full (no per-field ceilings)'),
-      total_max_chars: z.number().int().min(500).max(200000).optional()
-        .describe('Whole-payload ceiling; sets truncated.total when it bites'),
+      turn: z.number().int().min(1).optional(),
+      max_chars: z.number().int().min(100).max(100000).optional(),
+      detail: z.enum(['summary', 'standard', 'full']).optional(),
+      total_max_chars: z.number().int().min(500).max(200000).optional(),
     }),
-    async (args) =>
-      bridge.getResult(args.session_id, args.max_chars, args.detail, args.total_max_chars));
+    async (args) => bridge.getResult(args.session_id, args.max_chars, args.detail, args.total_max_chars, args.turn));
 
   door('dsh_cancel_task', 'Cancel the running task', STOP,
-    'Cancel the active turn of a live session. No processes are killed ' +
-    '(external_jobs_may_run=true). For a supervised goal use dsh_control_goal action=stop.',
+    'Cancel one live turn. External jobs may continue. For goals use dsh_control_goal action=stop.',
     z.object({ session_id: z.string().min(1) }),
     async (args) => bridge.cancelTask(args.session_id));
 
   door('dsh_answer_question', 'Answer a pending user question', ADD,
-    'Answer a question the agent asked (waiting_for_user). Use the question_id from ' +
-    'dsh_get_task_status; a multi-question ask is answered one by one.',
+    'Answer one waiting_for_user question by id. Follow next_question_id for the rest.',
     z.object({
       question_id: z.string().min(1),
       session_id: z.string().optional(),
@@ -196,8 +174,7 @@ export function registerBridgeTools(server: McpServer, bridge: Bridge, surface: 
       bridge.answerQuestion(args.question_id, args.session_id, { selected: args.selected, custom: args.custom }));
 
   door('dsh_approve', 'Decide one pending approval', undefined,
-    'Decide one explicit permission approval (waiting_for_approval) by approval_id. There is no ' +
-    'approve-all: each grant is allowed-once, and rejecting fails the call closed.',
+    'Decide one waiting_for_approval request by id. A grant applies once.',
     z.object({
       session_id: z.string().min(1),
       approval_id: z.string().min(1),
@@ -213,22 +190,18 @@ export function registerBridgeTools(server: McpServer, bridge: Bridge, surface: 
     async () => bridge.getCredentialStatus());
 
   door('dsh_control_goal', 'Control a DSH goal', ADD,
-    'Control a native DSH goal. action: start (workspace+goal) arms; revise edits ' +
-    'objective/rounds; pause parks; resume re-arms; stop clears (idempotent). Poll ' +
-    'dsh_get_task_status: goal.phase.',
+    'Start with workspace+goal (optional session_id). Other actions need session_id. Revise goal or rounds. Stop clears the goal. Poll dsh_get_task_status.',
     z.object({
       action: z.enum(['start', 'revise', 'pause', 'resume', 'stop']),
-      session_id: z.string().min(1).optional()
-        .describe('Existing session (all but start)'),
-      workspace: z.string().min(1).optional().describe('Workspace id, path or title (start)'),
-      goal: z.string().min(1).max(20000).optional()
-        .describe('Objective (start); new objective (revise)'),
+      session_id: z.string().min(1).optional(),
+      workspace: z.string().min(1).optional(),
+      goal: z.string().min(1).max(20000).optional(),
       plan: z.string().max(20000).optional(),
-      request_id: z.string().min(1).max(200).optional().describe('Idempotency key'),
+      request_id: z.string().min(1).max(200).optional(),
       expected_revision: z.number().int().min(1).optional().describe('Optimistic lock (goal revision)'),
       max_goal_rounds: z.number().int().min(1).optional().describe('Round budget (default 256)'),
       workspace_lock_override: z.boolean().optional().describe('Take over a mutable lock (start)'),
-      read_only: z.boolean().optional().describe('Read-only audit (start)'),
+      read_only: z.boolean().optional().describe('Lock hint only, no sandbox'),
     }),
     async (args) => {
       const { action, ...rest } = args;
@@ -244,22 +217,27 @@ export function registerBridgeTools(server: McpServer, bridge: Bridge, surface: 
       return bridge.updateGoal({ ...rest, session_id: rest.session_id, action });
     });
 
-  door('dsh_tools', 'List the native DSH tools for a session', READ,
-    "List the native DSH tools this session's agent can call now (file, shell, web, plugin tools), " +
-    'with argument schemas. The set follows the session\'s tool root. Use before dsh_tool_call; ' +
-    'dsh_health reports only the bridge surface.',
-    z.object({ session_id: z.string().min(1) }),
-    async (args) => bridge.listNativeTools(args.session_id));
+  door('dsh_tools', 'Native tools', READ,
+    'Live session tools. Use brief=true for names, then name for one schema before dsh_tool_call.',
+    z.object({ session_id: z.string().min(1), brief: z.boolean().optional(), name: z.string().min(1).optional() }),
+    async ({ session_id, brief, name }) => {
+      const result = await bridge.listNativeTools(session_id);
+      const tools = name ? result.tools.filter(t => t.name === name) : result.tools;
+      return { ...result, count: tools.length, tools: brief ? tools.map(t => t.name) : tools };
+    });
 
   door('dsh_tool_call', 'Call a native DSH tool', undefined,
-    'Run one native DSH tool in a live session through the host executor: approvals, guards and ' +
-    'output policy still apply. Arguments must match dsh_tools. A parked approval is answered with ' +
-    'dsh_approve.',
+    'Run a live session tool using its dsh_tools schema. DSH enforces policy and approvals.',
     z.object({
       session_id: z.string().min(1),
-      name: z.string().min(1).describe('Native tool name from dsh_tools'),
-      arguments: z.record(z.string(), z.unknown()).default({}).describe('Tool arguments object'),
+      name: z.string().min(1),
+      arguments: z.record(z.string(), z.unknown()).default({}),
     }),
     async (args) =>
       bridge.callNativeTool(args.session_id, args.name, args.arguments));
+
+  door('dsh_add_workspace', 'Register workspace', { ...ADD, idempotentHint: true },
+    'Explicitly register an existing absolute directory under a configured root. Reuses an existing workspace.',
+    z.strictObject({ path: z.string().min(1) }),
+    async ({ path }) => bridge.addWorkspace(path));
 }

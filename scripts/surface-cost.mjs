@@ -124,7 +124,7 @@ export function loadBudget(path = new URL('../test/fixtures/surface-budget.json'
 function print(summary, label) {
   const [lean, mid, rich] = summary.tokens;
   console.log(`${label}${summary.surface}: ${summary.tools} tools, ${summary.total} chars (wire ${summary.wireTotal})`);
-  console.log(`  prose ${summary.prose} (${summary.proseShare}%) · $schema tax ${summary.schemaTax} · ~${lean}k-${rich}k tokens (~${mid}k)`);
+  console.log(`  prose ${summary.prose} (${summary.proseShare}%) · $schema tax ${summary.schemaTax} · ~${rich}-${lean} tokens (~${mid})`);
   const top = summary.largest.map((r) => `${r.name}=${r.total}`).join('  ');
   console.log(`  largest: ${top}`);
 }

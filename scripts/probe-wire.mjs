@@ -100,6 +100,7 @@ async function main() {
   const codeState = health?.code?.state;
   const sha = bridge.artifact_sha256;
   check('health answers over the real wire', health !== undefined, health === undefined ? 'no parseable dsh_health payload' : undefined);
+  check('health names match tools/list', JSON.stringify(health?.surface?.tools) === JSON.stringify(toolNames));
   check('health identifies the artifact', hex16(sha), sha === undefined ? 'bridge.artifact_sha256 missing' : undefined);
   check('health reports code freshness', codeState === 'current' || codeState === 'stale' || codeState === 'unknown',
     codeState === undefined ? 'code.state missing — this build predates the freshness field' : undefined);
