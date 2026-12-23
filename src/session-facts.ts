@@ -3,7 +3,7 @@
  * Success is taken from tool/call arguments + tool/result, never from
  * assistant summary text.
  */
-import { truncate } from './session-read.js';
+import { BridgeError } from './errors.js';
 import { classifyCommand, type CommandKind } from './command-classify.js';
 
 export type ActionKind = CommandKind;
@@ -220,7 +220,7 @@ export function foldSessionFacts(events: readonly LooseEvent[]): SessionFacts {
       const kinds = command === undefined ? [] : classifyCommand(command);
       if (kinds.length === 0) kinds.push('unknown');
       if (callId !== undefined) {
-        open.set(callId, {
+        open.set(callKey(data.turn, data.step, callId), {
           seq: event.seq,
           name,
           ...(command === undefined ? {} : { command }),
@@ -233,9 +233,9 @@ export function foldSessionFacts(events: readonly LooseEvent[]): SessionFacts {
       const message = asRecord(data.message);
       const source = message === undefined ? undefined : asRecord(message.source);
       const callId = typeof source?.callId === 'string' ? source.callId : undefined;
-      const opened = callId === undefined ? undefined : open.get(callId);
+      const opened = callId === undefined ? undefined : open.get(callKey(data.turn, data.step, callId));
       if (opened !== undefined && callId !== undefined) {
-        open.delete(callId);
+        open.delete(callKey(data.turn, data.step, callId));
         const fullText = resultTextOf(data);
         const text = boundedResultText(fullText);
         const { ok, exitCode } = toolResultOutcome(data);
@@ -315,7 +315,7 @@ export function lastTurnSpan(events: readonly SessionEvent[]): TurnSpan | undefi
       open = undefined;
     }
   }
-    // An open turn is the most recent activity and must win: a consumer
+  // An open turn is the most recent activity and must win: a consumer
   // polling a running task needs the in-flight turn, not the last completed
   // one. Only when no turn is open does the last ended turn count.
   return open ?? lastEnd;
@@ -386,19 +386,20 @@ export interface ToolCallInfo {
 /** Tool calls of one turn in call order, paired with their results. */
 export function toolCallsForTurn(events: readonly SessionEvent[], turn: number, maxItems: number): ToolCallInfo[] {
   const calls = new Map<string, ToolCallInfo>();
-  const order: string[] = [];
+  const order: ToolCallInfo[] = [];
   for (const event of events) {
     const data = asRecord(event.data);
     if (data === undefined) continue;
     if (event.type === 'tool/call' && data.turn === turn && typeof data.callId === 'string') {
       const callId = data.callId;
-      calls.set(callId, { callId, name: data.name as string, arguments: data.arguments as string });
-      order.push(callId);
+      const call = { callId, name: data.name as string, arguments: data.arguments as string };
+      calls.set(callKey(turn, data.step, callId), call);
+      order.push(call);
     } else if (event.type === 'tool/result' && data.turn === turn) {
       const source = asRecord(asRecord(data.message)?.source);
       const callId = typeof source?.callId === 'string' ? source.callId : undefined;
       if (callId !== undefined) {
-        const call = calls.get(callId);
+        const call = calls.get(callKey(turn, data.step, callId));
         if (call !== undefined && call.isError === undefined) {
           call.isError = !toolResultOutcome(data).ok;
           if (data.error !== undefined) call.error = data.error as { name: string; code: string };
@@ -406,7 +407,7 @@ export function toolCallsForTurn(events: readonly SessionEvent[], turn: number, 
       }
     }
   }
-  return order.slice(-maxItems).map((callId) => calls.get(callId) as ToolCallInfo);
+  return order.slice(-maxItems);
 }
 
 /** Tool names whose arguments carry a file path and that mutate files. */
@@ -446,103 +447,212 @@ export function collectChangedFiles(events: readonly LooseEvent[], turn?: number
   return paths;
 }
 
-/** Visible transcript only. DSH also stores injected context as user/message. */
+/** Event index and public text projections. Never serialize a raw event. */
 export interface MessageRow {
   seq: number;
   time: string;
   turn?: number;
-  role: 'user' | 'assistant' | 'tool_call' | 'tool_result';
+  role: 'user' | 'assistant' | 'tool_call' | 'tool_result' | 'event' | 'context';
   text: string;
+  event_type?: string;
+  source?: string;
+  step?: number;
+  metadata_only?: true;
+  non_text_blocks?: number;
+  replay_of?: number;
   call_id?: string;
   name?: string;
   ok?: boolean;
   exitCode?: number;
   truncated?: true;
+  text_chars?: number;
+  offset?: number;
+  next_offset?: number;
 }
 
 export interface HistoryQuery {
   turn?: number;
   before_seq?: number;
   after_seq?: number;
+  seq?: number;
+  offset?: number;
 }
+
+type HistoryDetail = 'session' | 'requests' | 'trace' | 'events';
+type Filter = 'other_turn' | 'outside_view' | 'injected' | 'no_visible_text' | 'replayed_result';
+type Counts = Partial<Record<Filter, number>>;
 
 export interface HistoryPage {
   messages: MessageRow[];
-  page: { order: 'asc' | 'desc'; has_more: boolean; next_before_seq?: number; next_after_seq?: number };
+  page: {
+    view: HistoryDetail;
+    order: 'asc' | 'desc';
+    scanned: number;
+    filtered: Counts;
+    has_more: boolean;
+    limited_by?: 'max_items' | 'text_budget';
+    next_before_seq?: number;
+    next_after_seq?: number;
+  };
 }
 
-/** Exclusive seq cursors keep pages stable when a live session grows between calls. */
+function splitPair(text: string, index: number): boolean {
+  return index > 0 && index < text.length && text.charCodeAt(index - 1) >= 0xd800
+    && text.charCodeAt(index - 1) <= 0xdbff && text.charCodeAt(index) >= 0xdc00 && text.charCodeAt(index) <= 0xdfff;
+}
+
+/** A chunk contains only source text, so it is safe to concatenate with the next. */
+function textChunk(text: string, offset: number, maxChars: number): Pick<MessageRow, 'text' | 'text_chars' | 'offset' | 'truncated' | 'next_offset'> {
+  if (offset > text.length || splitPair(text, offset)) {
+    throw new BridgeError('INVALID_ARGUMENT', 'offset must be a valid UTF-16 boundary within this text');
+  }
+  let end = Math.min(offset + maxChars, text.length);
+  if (splitPair(text, end)) end += end === offset + 1 ? 1 : -1;
+  return {
+    text: text.slice(offset, end),
+    ...(end < text.length || offset > 0 ? { text_chars: text.length, offset } : {}),
+    ...(end < text.length ? { truncated: true, next_offset: end } : {}),
+  };
+}
+
+function callKey(turn: unknown, step: unknown, callId: string): string {
+  return JSON.stringify([turn, step, callId]);
+}
+
+/** Exclusive cursors keep page boundaries stable when a session grows. */
 export function historyPage(
   events: readonly SessionEvent[],
   maxItems: number,
   maxChars: number,
   query: HistoryQuery = {},
-  detail: 'session' | 'requests' | 'trace' = 'session',
+  detail: HistoryDetail = 'session',
 ): HistoryPage {
+  if (!Number.isSafeInteger(maxItems) || maxItems < 1 || !Number.isSafeInteger(maxChars) || maxChars < 1) {
+    throw new BridgeError('INVALID_ARGUMENT', 'History limits must be positive integers');
+  }
   const forward = query.after_seq !== undefined;
   const messages: MessageRow[] = [];
-  // Only user messages lack a turn. Index them once. Compaction may append
-  // a second copy of a tool result far outside its original turn. Keep the
-  // first seq even if the cursor excludes it, so later pages stay stable.
-  const userTurns = new Map<number, number>();
-  const results = new Set<string>();
-  const copies = new Set<number>();
+  const index = detail === 'events';
+  const tools = index || detail === 'trace';
+  const turns = new Map<number, number>();
+  const results = new Map<string, number>();
+  const copies = new Map<number, number>();
   let turn: number | undefined;
   for (const event of events) {
     if (event.type === 'turn/start') turn = event.data.turn;
+    const ownTurn = asRecord(event.data)?.turn;
+    if (typeof ownTurn === 'number') turns.set(event.seq, ownTurn);
+    else if (turn !== undefined) turns.set(event.seq, turn);
     if (event.type === 'turn/end') turn = undefined;
-    if (event.type === 'user/message' && turn !== undefined) userTurns.set(event.seq, turn);
-    if (detail === 'trace' && event.type === 'tool/result') {
-      const key = JSON.stringify([event.data.turn, event.data.step, event.data.message.source.callId]);
-      if (results.has(key)) copies.add(event.seq);
-      else results.add(key);
+    if (tools && event.type === 'tool/result') {
+      const id = event.data.message.source?.callId;
+      if (id === undefined) continue;
+      const key = callKey(event.data.turn, event.data.step, id);
+      const original = results.get(key);
+      if (original === undefined) results.set(key, event.seq);
+      else copies.set(event.seq, original);
     }
   }
 
-  let hasMore = false;
+  const filtered: Counts = {};
+  // Filters past the last delivered row belong to the NEXT page if we stop
+  // at a limit. Count each seq exactly once over a complete cursor walk.
+  let pending: Counts = {};
+  const skip = (reason: Filter): void => { pending[reason] = (pending[reason] ?? 0) + 1; };
+  const flush = (): void => {
+    for (const reason of Object.keys(pending) as Filter[]) filtered[reason] = (filtered[reason] ?? 0) + pending[reason]!;
+    pending = {};
+  };
+  let limit: HistoryPage['page']['limited_by'];
   let remaining = Math.max(32000, maxChars);
   for (let i = forward ? 0 : events.length - 1; i >= 0 && i < events.length; i += forward ? 1 : -1) {
     const event = events[i];
+    if (query.seq !== undefined && event.seq !== query.seq) continue;
     if (query.before_seq !== undefined && event.seq >= query.before_seq) continue;
     if (query.after_seq !== undefined && event.seq <= query.after_seq) continue;
-    if (event.type !== 'user/message' && event.type !== 'assistant/message'
-      && !(detail === 'trace' && (event.type === 'tool/call' || event.type === 'tool/result'))) continue;
-    if (detail === 'requests' && event.type !== 'user/message') continue;
-    if (copies.has(event.seq)) continue;
-    const rowTurn = event.type === 'user/message' ? userTurns.get(event.seq) : event.data.turn;
-    if (query.turn !== undefined && rowTurn !== query.turn) continue;
-    let text: string;
+    const rowTurn = turns.get(event.seq);
+    if (query.turn !== undefined && rowTurn !== query.turn) { skip('other_turn'); continue; }
+    const replay = copies.get(event.seq);
+    if (!index && replay !== undefined) { skip('replayed_result'); continue; }
+    let text = '';
     let fields: Omit<MessageRow, 'seq' | 'time' | 'text'>;
-    if (event.type === 'tool/call') {
+    if (tools && event.type === 'tool/call') {
       text = event.data.arguments;
       fields = { role: 'tool_call', call_id: event.data.callId, name: event.data.name };
-    } else if (event.type === 'tool/result') {
+    } else if (tools && event.type === 'tool/result') {
       const data = event.data;
       text = resultTextOf(data);
-      fields = { role: 'tool_result', call_id: data.message.source.callId, ...toolResultOutcome(data) };
-    } else {
-      if (event.type === 'user/message' && event.data.source?.kind !== 'user') continue;
+      fields = { role: 'tool_result', call_id: data.message.source?.callId, ...toolResultOutcome(data) };
+    } else if (event.type === 'user/message' && event.data.source?.kind !== 'user') {
+      if (!index) { skip('injected'); continue; }
+      fields = { role: 'context', source: event.data.source?.kind, metadata_only: true };
+    } else if (event.type === 'user/message' || (detail !== 'requests' && event.type === 'assistant/message')) {
       const message = event.type === 'user/message' ? event.data : event.data.message;
-      text = message.content.filter(block => block.type === 'text').map(block => block.text).join('');
-      if (!text.trim()) continue;
-      fields = { role: event.type === 'user/message' ? 'user' : 'assistant' };
+      const blocks = message.content.filter(block => block.type === 'text');
+      text = blocks.map(block => block.text).join('');
+      if (!index && !text.trim()) { skip('no_visible_text'); continue; }
+      const other = message.content.length - blocks.length;
+      fields = { role: event.type === 'user/message' ? 'user' : 'assistant',
+        ...(other ? { non_text_blocks: other } : {}), ...(!text ? { metadata_only: true } : {}) };
+    } else {
+      if (!index) { skip('outside_view'); continue; }
+      fields = { role: 'event', metadata_only: true };
     }
-    const size = Math.min(text.length, maxChars);
-    if (messages.length >= maxItems || size > remaining) { hasMore = true; break; }
-    remaining -= size;
+    if (messages.length >= maxItems) { limit = 'max_items'; break; }
+    const chunk = textChunk(text, query.offset ?? 0, maxChars);
+    if (chunk.text.length > remaining) { limit = 'text_budget'; break; }
+    flush();
+    remaining -= chunk.text.length;
+    const step = asRecord(event.data)?.step;
     messages.push({
       seq: event.seq, time: new Date(event.time).toISOString(),
-      ...(rowTurn === undefined ? {} : { turn: rowTurn }), ...fields,
-      text: truncate(text, maxChars), ...(text.length > maxChars ? { truncated: true } : {}),
+      ...(rowTurn === undefined ? {} : { turn: rowTurn }),
+      ...(index ? { event_type: event.type } : {}),
+      ...(typeof step === 'number' ? { step } : {}),
+      ...(replay === undefined ? {} : { replay_of: replay }),
+      ...fields, ...chunk,
     });
   }
+  if (!limit) flush();
+  if (query.seq !== undefined && !messages.length) throw new BridgeError('EVENT_NOT_FOUND', 'No event at this seq');
   const cursor = messages.at(-1)?.seq;
   return {
     messages,
     page: {
-      order: forward ? 'asc' : 'desc', has_more: hasMore,
-      ...(!hasMore || cursor === undefined ? {} : forward ? { next_after_seq: cursor } : { next_before_seq: cursor }),
+      view: detail, order: forward ? 'asc' : 'desc', has_more: !!limit, filtered,
+      scanned: messages.length + Object.values(filtered).reduce((sum, count) => sum + count, 0),
+      ...(limit ? { limited_by: limit } : {}),
+      ...(!limit || cursor === undefined ? {} : forward ? { next_after_seq: cursor } : { next_before_seq: cursor }),
     },
+  };
+}
+
+/** Observations only. Silence by itself cannot establish a stall or a timeout. */
+export function activityOf(events: readonly SessionEvent[], span: TurnSpan | undefined, now: number) {
+  const last = events.at(-1);
+  if (!last) return undefined;
+  const open = span !== undefined && span.reason === undefined;
+  const pending = new Map<string, { seq: number; name: string }>();
+  let step: number | undefined;
+  if (open) {
+    for (const event of events) {
+      if (event.seq < span.startSeq) continue;
+      const data = asRecord(event.data);
+      if (data?.turn !== span.turn) continue;
+      if (typeof data.step === 'number') step = data.step;
+      if (event.type === 'tool/call') {
+        pending.set(callKey(span.turn, event.data.step, event.data.callId), { seq: event.seq, name: event.data.name });
+      } else if (event.type === 'tool/result') {
+        pending.delete(callKey(span.turn, event.data.step, event.data.message.source?.callId));
+      }
+    }
+  }
+  return {
+    last_event: last.type,
+    ...(Number.isFinite(last.time) ? { since_event_ms: Math.max(0, now - last.time) } : {}),
+    ...(open ? { open_turn: span.turn } : {}),
+    ...(step === undefined ? {} : { step }),
+    ...(pending.size ? { pending_tools: pending.size, oldest_pending_tool: pending.values().next().value } : {}),
   };
 }
 

@@ -10,8 +10,8 @@
  */
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { REQUEST_ID_CAP } from './request-id.js';
 
-const RECEIPT_CAP = 256;
 const RECEIPT_BYTES = 65536;
 
 /** One accepted message receipt; the payload itself is never persisted. */
@@ -54,18 +54,25 @@ export class MessageReceiptStore {
   }
 
   /** Persist the full receipt set; best-effort — dedup still works in-process. */
-  save(receipts: readonly MessageReceipt[]): void {
-    if (this.file === undefined) return;
+  save(receipts: readonly MessageReceipt[]): readonly MessageReceipt[] | undefined {
+    if (this.file === undefined) return undefined;
     try {
       mkdirSync(dirname(this.file), { recursive: true });
       // FIFO within a byte ceiling: keep the newest rows that fit.
-      let kept = [...receipts].slice(-RECEIPT_CAP);
-      while (kept.length > 0 && JSON.stringify(kept).length > RECEIPT_BYTES) kept = kept.slice(1);
+      const kept = receipts.slice(-REQUEST_ID_CAP);
+      let json = JSON.stringify({ version: 2, receipts: kept });
+      while (kept.length && Buffer.byteLength(json) > RECEIPT_BYTES) {
+        kept.shift();
+        json = JSON.stringify({ version: 2, receipts: kept });
+      }
+      if (receipts.length && !kept.length) return undefined;
       const tmp = `${this.file}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ version: 1, receipts: kept }), { mode: 0o600 });
+      writeFileSync(tmp, json, { mode: 0o600 });
       renameSync(tmp, this.file);
+      return kept;
     } catch (error) {
       this.warn(`could not persist message receipts: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
     }
   }
 

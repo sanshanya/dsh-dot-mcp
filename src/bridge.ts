@@ -50,7 +50,7 @@ import {
   foldSessionFacts,
   type HistoryQuery,
   type HistoryPage,
-  summarizeMessages,
+  activityOf,
   toolCallsForTurn,
   type MessageRow,
   type ToolCallInfo,
@@ -61,6 +61,8 @@ import {
   RequestFlights,
   RequestIdMap,
   fingerprintRequest,
+  payloadDigest,
+  REQUEST_ID_CAP,
   type RequestRecord,
 } from './request-id.js';
 import {
@@ -115,7 +117,8 @@ export interface HealthReport {
   };
   dsh: { version: string; source?: string; unknown_reason?: string };
   runtime: { pid: number; uptimeMs: number };
-  sessions: { live: number; persisted: number; active: number };
+  sessions: { live: number; persisted: number | null; active: number };
+  warnings?: string[];
   capabilities: {
     transports: string[];
     workspaceRegistry: boolean;
@@ -186,6 +189,8 @@ export interface SessionView {
   pending: { nextTurn: number; nextStep: number };
   waiting: WaitingState;
   messages: MessageRow[];
+  page: HistoryPage['page'];
+  warnings?: string[];
   last_turn?: { turn: number; reason?: string };
   todos?: { content: string; status: string }[];
   goal?: NativeGoalWire;
@@ -193,11 +198,21 @@ export interface SessionView {
   snapshot: { observed_at: string; last_event_seq?: number };
 }
 
+function persistedReadError(sessionId: string, error: unknown): BridgeError {
+  if (error instanceof Error && error.name === 'SessionPersistenceNotFoundError') {
+    return new BridgeError('SESSION_NOT_FOUND', `session ${sessionId} is not live and has no persisted log`);
+  }
+  return new BridgeError('SESSION_READ_FAILED', `Could not read session ${sessionId}`, {
+    cause: error instanceof Error ? error.name : 'unknown',
+  });
+}
+
 interface MessageAccepted {
   session_id: string;
   accepted: boolean;
   request_id?: string;
   replayed?: boolean;
+  receipt_storage?: 'memory' | 'disk';
 }
 
 interface StartGoalInput {
@@ -221,6 +236,7 @@ export interface ResultView {
   tool_calls: ToolCallInfo[];
   error?: { code: string; message: string };
   result_schema?: ResultSchema;
+  warnings?: string[];
   /** Requested detail level; 'standard' is the historical behavior. */
   detail: 'summary' | 'standard' | 'full';
   /** Number of rows dropped by a budget, per field (0 = nothing omitted). */
@@ -237,6 +253,8 @@ export interface ResultView {
     changed_files: boolean;
     /** An extra (total-payload) layer was applied, on top of the per-field ones. */
     total?: boolean;
+    result_schema?: true;
+    last_failure?: true;
     /** The skeleton alone exceeded the caller's ceiling; this is what we sent. */
     served_chars?: number;
     budget_chars?: number;
@@ -321,11 +339,16 @@ export class Bridge {
   private readonly relays: AskRelay;
   private started = false;
   private readonly goalRequests = new RequestIdMap();
-  private readonly messageRequests = new RequestIdMap();
+  private readonly savedGoals = new Set<string>();
   private readonly requestIdStore: RequestIdStore;
   private readonly receiptStore: MessageReceiptStore;
   /** dsh_send_message receipts (accepted only): restore + live appends. */
   private readonly messageReceipts = new Map<string, MessageReceipt>();
+  private readonly savedReceipts = new Set<string>();
+
+  private messageStorage(id: string): 'memory' | 'disk' {
+    return this.savedReceipts.has(id) ? 'disk' : 'memory';
+  }
   private readonly goalFlights = new RequestFlights<GoalStartResult>();
   private readonly messageFlights = new RequestFlights<MessageAccepted>();
   private readonly agentFlights = new RequestFlights<Agent>();
@@ -347,18 +370,29 @@ export class Bridge {
 
     const home = typeof cfg.dshHome === 'string' && cfg.dshHome !== '' ? cfg.dshHome : undefined;
     this.requestIdStore = new RequestIdStore(home, (message) => this.log.warn(message));
-    this.goalRequests.restore(this.requestIdStore.load());
+    const goals = this.requestIdStore.load();
+    for (const [id, record] of goals) {
+      this.savedGoals.add(id);
+      if (record.fingerprint.startsWith('{')) record.fingerprint = payloadDigest(record.fingerprint);
+    }
+    this.goalRequests.restore(goals);
     this.receiptStore = new MessageReceiptStore(home, (message) => this.log.warn(message));
-    for (const receipt of this.receiptStore.load()) {
+    for (const receipt of this.receiptStore.load().slice(-REQUEST_ID_CAP)) {
+      if (receipt.payload_hash.startsWith('{')) receipt.payload_hash = payloadDigest(receipt.payload_hash);
       this.messageReceipts.set(receipt.request_id, receipt);
-      this.messageRequests.set(receipt.request_id, { sessionId: receipt.session_id, fingerprint: receipt.payload_hash });
+      this.savedReceipts.add(receipt.request_id);
     }
   }
 
   /** The fs shape lives in RequestIdStore; the map itself stays here. */
   private rememberRequestId(requestId: string, record: RequestRecord): void {
     this.goalRequests.set(requestId, record);
-    this.requestIdStore.save(this.goalRequests.entries());
+    const entries = this.goalRequests.entries();
+    this.savedGoals.delete(requestId);
+    if (this.requestIdStore.save(entries)) {
+      this.savedGoals.clear();
+      for (const [id] of entries) this.savedGoals.add(id);
+    }
   }
 
   // ── lifecycle ─────────────────────────────────────────────────────────────
@@ -455,8 +489,8 @@ export class Bridge {
     try {
       const inspected = await inspectPersistedSession(persistence, SessionId(sessionId));
       return { events: inspected.events, header: inspected.meta };
-    } catch {
-      throw new BridgeError('SESSION_NOT_FOUND', `session ${sessionId} is not live and has no persisted log`);
+    } catch (error) {
+      throw persistedReadError(sessionId, error);
     }
   }
 
@@ -479,8 +513,8 @@ export class Bridge {
     let inspected;
     try {
       inspected = await inspectPersistedSession(persistence, SessionId(sessionId));
-    } catch {
-      throw new BridgeError('SESSION_NOT_FOUND', `session ${sessionId} is not live and has no persisted log`);
+    } catch (error) {
+      throw persistedReadError(sessionId, error);
     }
     // Replay the official preset projection so a blank-session preset change
     // survives a cold resume, rather than using only the creation header.
@@ -597,11 +631,12 @@ export class Bridge {
    */
   async health(surface: Surface = DEFAULT_SURFACE, options: { evidence?: boolean } = {}): Promise<HealthReport> {
     const agents = this.ctx.agents.list();
-    let persisted = 0;
+    let persisted: number | null = null;
+    const warnings: string[] = [];
     try {
-      persisted = (await this.ctx.get('sessionPersistence')?.list())?.length ?? 0;
+      persisted = (await this.ctx.get('sessionPersistence')?.list())?.length ?? null;
     } catch {
-      persisted = -1;
+      warnings.push('SESSION_LIST_FAILED');
     }
     const workspaces = this.ctx.get('workspaceRegistry')?.list() ?? [];
     const names = toolsForSurface(surface, this.workspaceRegistrationEnabled);
@@ -609,6 +644,7 @@ export class Bridge {
     const freshness = compare(LIB_DIR, BOOT_CODE);
     return {
       status: 'ok',
+      ...(warnings.length ? { warnings } : {}),
       bridge: {
         name: BRIDGE_NAME,
         version: BRIDGE_VERSION,
@@ -625,7 +661,7 @@ export class Bridge {
       runtime: { pid: process.pid, uptimeMs: Math.round(process.uptime() * 1000) },
       sessions: {
         live: agents.length,
-        persisted: Math.max(persisted, 0),
+        persisted,
         active: agents.filter((agent) => agent.status === 'running').length,
       },
       capabilities: {
@@ -759,16 +795,18 @@ export class Bridge {
     } catch (error) {
       throw new BridgeError('TOOL_EXECUTION_FAILED', error instanceof Error ? error.message : String(error));
     }
-    const outcome = batch.results[0]?.result as
+    if (batch.results.length !== 1 || batch.results[0]?.callId !== call.id || typeof batch.results[0].result?.isError !== 'boolean') {
+      throw new BridgeError('TOOL_RESULT_MISSING', 'No unambiguous result for this call. Check effects before retrying.', { call_id: call.id });
+    }
+    const outcome = batch.results[0].result as
       | { isError: false; value?: unknown; content?: unknown[] }
-      | { isError: true; error?: unknown; content?: unknown[] }
-      | undefined;
+      | { isError: true; error?: unknown; content?: unknown[] };
     return {
       session_id: sessionId,
       name,
-      is_error: outcome?.isError === true,
-      ...(outcome === undefined ? {} : { content: outcome.content ?? [] }),
-      ...(outcome === undefined ? {} : outcome.isError ? { error: outcome.error ?? null } : { value: outcome.value ?? null }),
+      is_error: outcome.isError,
+      content: outcome.content ?? [],
+      ...(outcome.isError ? { error: outcome.error ?? null } : { value: outcome.value ?? null }),
       concluded: batch.concluded === true,
     };
   }
@@ -786,9 +824,14 @@ export class Bridge {
       }
     }));
     const { provider, model } = this.agentOptions();
+    const catalog = await presets?.list() ?? [];
+    const broken = catalog.filter(p => p.broken !== undefined).map(p => p.id);
     return {
+      ...(broken.length ? { unavailable_presets: broken } : {}),
+      ...(!presets ? { presets_unavailable: true } : {}),
+      ...(!llm ? { routes_unavailable: true } : {}),
       defaults: { preset: presets?.defaultId, provider, model },
-      presets: (await presets?.list() ?? []).filter(p => p.broken === undefined).map(p => p.id),
+      presets: catalog.filter(p => p.broken === undefined).map(p => p.id),
       routes,
     };
   }
@@ -825,7 +868,10 @@ export class Bridge {
     preset?: string,
     route?: { provider: string; model: string },
   ): Promise<SessionView> {
-    const startsTurn = initialMessage !== undefined && initialMessage.trim() !== '';
+    if (initialMessage !== undefined && !initialMessage.trim()) throw new BridgeError('INVALID_ARGUMENT', 'initial_message must contain text');
+    if (title !== undefined && !title.trim()) throw new BridgeError('INVALID_ARGUMENT', 'title must contain text');
+    const startsTurn = initialMessage !== undefined;
+    const warnings: string[] = [];
     if (startsTurn) this.assertMutableWorkspaceAvailable(workspace.path, undefined, {});
     const sessionId = `session-${randomUUID()}`;
     if (startsTurn) await this.takeWorkspaceLock(workspace.path, sessionId, {});
@@ -843,7 +889,6 @@ export class Bridge {
           setup: composition.setup,
         });
         agent = handle.agent;
-        if (route) agent.model.select(route);
       } catch (error) {
         throw new BridgeError('SESSION_CREATE_FAILED',
           `failed to create DSH session in workspace "${workspace.title}": ${error instanceof Error ? error.message : String(error)}`);
@@ -852,25 +897,41 @@ export class Bridge {
       try {
         await workspace.attachSession(SessionId(sessionId));
       } catch (error) {
+        warnings.push('WORKSPACE_ATTACH_FAILED');
         this.log.warn(`session ${sessionId} could not attach to workspace ${workspace.id}: ${String(error)}`);
       }
       if (title !== undefined && title !== '') {
         try {
-          this.ctx.sessionTitle?.rename(agent.session, title);
+          if (!this.ctx.sessionTitle) warnings.push('TITLE_SERVICE_UNAVAILABLE');
+          else await this.ctx.sessionTitle.rename(agent.session, title);
         } catch (error) {
+          warnings.push('TITLE_REJECTED');
           this.log.warn(`session ${sessionId} title rejected: ${String(error)}`);
         }
       }
-      if (startsTurn) {
-        // Recheck host-created occupants that appeared during agent setup.
-        this.assertMutableWorkspaceAvailable(workspace.path, sessionId, {});
-        agent.followup(createUserMessage({
-          content: [{ type: 'text', text: initialMessage }],
-          source: { kind: 'user' },
-        }));
+      let stage = 'model_selection';
+      try {
+        if (route) agent.model.select(route);
+        if (startsTurn) {
+          stage = 'workspace_check';
+          this.assertMutableWorkspaceAvailable(workspace.path, sessionId, {});
+          stage = 'dispatch';
+          agent.followup(createUserMessage({
+            content: [{ type: 'text', text: initialMessage }],
+            source: { kind: 'user' },
+          }));
+        }
+        stage = 'snapshot';
+        const created = await this.viewOf(agent);
+        return { ...created, ...(warnings.length ? { warnings } : {}), ...(composition.agentPreset ? { preset: composition.agentPreset } : {}), ...route };
+      } catch (error) {
+        throw new BridgeError('SESSION_PARTIAL', 'Session created. Inspect it before retrying.', {
+          session_id: sessionId, stage, warnings,
+          initial_message: !startsTurn || stage === 'workspace_check' || stage === 'model_selection'
+            ? 'not_sent' : stage === 'dispatch' ? 'unknown' : 'sent',
+          ...(error instanceof BridgeError ? { cause: error.code, ...error.details } : {}),
+        });
       }
-      const created = await this.viewOf(agent);
-      return { ...created, ...(composition.agentPreset ? { preset: composition.agentPreset } : {}), ...route };
     });
   }
 
@@ -882,16 +943,16 @@ export class Bridge {
   ): Promise<MessageAccepted> {
     if (message.trim() === '') throw new BridgeError('EMPTY_MESSAGE', 'message must not be empty');
     const useKey = requestId !== undefined && requestId !== '';
-    const fingerprint = JSON.stringify({ session_id: sessionId, message, mode });
+    const fingerprint = payloadDigest(JSON.stringify({ session_id: sessionId, message, mode }));
     const { value, shared } = await this.messageFlights.run(requestId, fingerprint, async () => {
       if (useKey) {
-        const existing = this.messageRequests.get(requestId);
+        const existing = this.messageReceipts.get(requestId);
         if (existing !== undefined) {
-          if (existing.fingerprint !== fingerprint) {
+          if (existing.payload_hash !== fingerprint) {
             throw new BridgeError('IDEMPOTENCY_CONFLICT',
               `request_id "${requestId}" was already used with a different dispatch; the original receipt remains the authoritative acceptance`);
           }
-          return { session_id: existing.sessionId, accepted: true, request_id: requestId, replayed: true };
+          return { session_id: existing.session_id, accepted: true, request_id: requestId, replayed: true, receipt_storage: this.messageStorage(requestId) };
         }
       }
       return this.inSessionWorkspace(sessionId, async (workspacePath) => {
@@ -922,7 +983,11 @@ export class Bridge {
             agent.followup(userMessage);
           }
           if (useKey) {
-            this.messageRequests.set(requestId, { sessionId, fingerprint });
+            if (this.messageReceipts.size >= REQUEST_ID_CAP) {
+              const oldest = this.messageReceipts.keys().next().value!;
+              this.messageReceipts.delete(oldest);
+              this.savedReceipts.delete(oldest);
+            }
             this.messageReceipts.set(requestId, {
               request_id: requestId,
               session_id: sessionId,
@@ -930,9 +995,13 @@ export class Bridge {
               mode,
               accepted_at: new Date().toISOString(),
             });
-            this.receiptStore.save([...this.messageReceipts.values()]);
+            const saved = this.receiptStore.save([...this.messageReceipts.values()]);
+            if (saved) {
+              this.savedReceipts.clear();
+              for (const row of saved) this.savedReceipts.add(row.request_id);
+            }
           }
-          return { session_id: sessionId, accepted: true, ...(useKey ? { request_id: requestId } : {}) };
+          return { session_id: sessionId, accepted: true, ...(useKey ? { request_id: requestId, receipt_storage: this.messageStorage(requestId) } : {}) };
         });
       });
     });
@@ -950,12 +1019,11 @@ export class Bridge {
     request_id: string;
     mode?: 'queue' | 'steer' | 'interrupt';
     payload_hash: string;
+    receipt_storage: 'memory' | 'disk';
     accepted_at?: string;
   } {
     const receipt = this.messageReceipts.get(requestId);
-    const legacy = this.messageRequests.get(requestId);
-    const sessionMatches = receipt?.session_id === sessionId || legacy?.sessionId === sessionId;
-    if (!sessionMatches) {
+    if (receipt?.session_id !== sessionId) {
       throw new BridgeError('REQUEST_NOT_FOUND',
         `request_id "${requestId}" has no accepted receipt for session ${sessionId} (never accepted, or evicted from the 256-row retention window)`);
     }
@@ -963,8 +1031,10 @@ export class Bridge {
       state: 'accepted',
       session_id: sessionId,
       request_id: requestId,
-      payload_hash: receipt?.payload_hash ?? legacy?.fingerprint ?? '',
-      ...(receipt === undefined ? {} : { mode: receipt.mode, accepted_at: receipt.accepted_at }),
+      payload_hash: receipt.payload_hash,
+      receipt_storage: this.messageStorage(requestId),
+      mode: receipt.mode,
+      accepted_at: receipt.accepted_at,
     };
   }
 
@@ -1043,8 +1113,7 @@ export class Bridge {
     }
   }
 
-  private statusOf(sessionId: string, view: LoadedView): BridgeStatus {
-    const waiting = this.relays.waitingFor(sessionId, view.events);
+  private statusOf(sessionId: string, view: LoadedView, waiting = this.relays.waitingFor(sessionId, view.events)): BridgeStatus {
     return deriveRowStatus({
       ...(view.agent === undefined ? {} : { agent: view.agent }),
       events: view.events,
@@ -1063,7 +1132,7 @@ export class Bridge {
     const chars = maxChars ?? liveValue(this.cfg.sessionMaxChars);
     const pending = pendingOf(view.agent, view.events);
     const waiting = this.relays.waitingFor(sessionId, view.events);
-    const status = this.statusOf(sessionId, view);
+    const status = this.statusOf(sessionId, view, waiting);
     const title = titleOf(view, this.ctx.sessionTitle);
     const span = lastTurnSpan(view.events);
     return {
@@ -1078,7 +1147,7 @@ export class Bridge {
         : { agent: { status: view.agent.status, inbox: { nextTurn: pending.nextTurn, nextStep: pending.nextStep } } }),
       pending,
       waiting,
-      messages: summarizeMessages(view.events, items, chars),
+      ...historyPage(view.events, items, chars),
       ...(span === undefined ? {} : { last_turn: { turn: span.turn, ...(span.reason === undefined ? {} : { reason: span.reason.kind }) } }),
       ...this.sessionExtras(sessionId, view.events),
       snapshot: {
@@ -1100,8 +1169,9 @@ export class Bridge {
     state?: 'live' | 'persisted' | 'all';
     /** ISO timestamp: only rows with a KNOWN updated_at at or after it (P1-02). */
     updated_after?: string;
-  }): Promise<SessionSummary[]> {
+  }, unavailable: { title?: number; updated_at?: number; workspace?: number; persistence?: boolean } = {}): Promise<SessionSummary[]> {
     const persistence = this.ctx.get('sessionPersistence');
+    if (!persistence) unavailable.persistence = true;
     const persisted = persistence === undefined ? [] : await persistence.list();
     const live = this.ctx.sessions.list();
     const byId = new Map<string, SessionHeader>();
@@ -1113,6 +1183,8 @@ export class Bridge {
     let rows = [...byId.values()];
     if (options.workspace !== undefined && options.workspace !== '') {
       const workspace = await this.resolveWorkspace(options.workspace);
+      const missing = rows.filter(h => h.cwd === undefined).length;
+      if (missing) unavailable.workspace = missing;
       rows = rows.filter((header) => header.cwd !== undefined && pathsEqual(header.cwd, workspace.path));
     }
     if (options.state === 'live') rows = rows.filter((header) => this.ctx.agents.get(header.id) !== undefined);
@@ -1122,7 +1194,8 @@ export class Bridge {
     // only the page is assembled (cold rows read the cheap title cache).
     const needsRowFilters = options.query !== undefined || options.title_exact !== undefined || options.updated_after !== undefined;
     const offset = Math.max(options.offset ?? 0, 0);
-    const limit = Math.min(Math.max(options.limit ?? 50, 1), 100);
+    // The wire accepts 100 rows and probes one extra for has_more.
+    const limit = Math.min(Math.max(options.limit ?? 50, 1), 101);
     const candidates = needsRowFilters ? rows : rows.slice(offset, offset + limit);
     const cache = this.ctx.get('sessionProjectionCache');
     const assembled: SessionSummary[] = [];
@@ -1146,6 +1219,14 @@ export class Bridge {
         updatedAt: lastEventTime(events),
         live: true,
       }));
+    }
+    if (options.query !== undefined || options.title_exact !== undefined) {
+      const missing = assembled.filter(row => row.title === undefined).length;
+      if (missing) unavailable.title = missing;
+    }
+    if (options.updated_after !== undefined) {
+      const missing = assembled.filter(row => row.updated_at === null).length;
+      if (missing) unavailable.updated_at = missing;
     }
     let filtered = assembled;
     if (options.query !== undefined) {
@@ -1180,69 +1261,56 @@ export class Bridge {
    * object rather than carried over from the pre-ladder one.
    */
   private enforceTotalBudget(view: ResultView, budget: number): ResultView {
-    const served = (value: unknown): number => JSON.stringify(value, null, 2).length;
-    let current = view;
-    if (served(current) <= budget) return current;
-    let total = false;
-
-    const apply = (next: ResultView): void => {
-      if (served(next) < served(current)) total = true;
-      current = next;
+    const served = (): number => JSON.stringify(view, null, 2).length;
+    const over = (): boolean => served() > budget;
+    if (!over()) return view;
+    // getResult hands us a new projection. Account for each marker BEFORE
+    // measuring the next rung, including digit changes in omission counts.
+    const flags = view.truncated;
+    const omitted = view.omitted_counts;
+    flags.total = true;
+    const reduceCalls = (count: number): void => {
+      omitted.tool_calls += view.tool_calls.length - count;
+      flags.tool_calls = true;
+      view.tool_calls = view.tool_calls.slice(0, count);
     };
-
-    if (current.result_schema !== undefined) {
-      const { result_schema: _dropped, ...rest } = current;
-      apply(rest);
-    }
-    const over = (): boolean => served(current) > budget;
-    if (over() && current.tool_calls.some((call) => call.arguments !== '…')) {
-      apply({ ...current, tool_calls: current.tool_calls.map((call) => ({ ...call, arguments: '…' })) });
-    }
-    if (over() && current.changed_files.length > 5) {
-      apply({ ...current, changed_files: current.changed_files.slice(0, 5) });
-    }
-    if (over() && current.tool_calls.length > 3) {
-      apply({ ...current, tool_calls: current.tool_calls.slice(0, 3) });
-    }
-    if (over() && current.assistant_text.length > 200) {
-      apply({ ...current, assistant_text: truncate(current.assistant_text, 200) });
-    }
-    if (over() && current.assistant_text.length > 0) {
-      apply({ ...current, assistant_text: '' });
-    }
-    if (over() && current.changed_files.length > 0) {
-      apply({ ...current, changed_files: [] });
-    }
-    if (over() && current.tool_calls.length > 0) {
-      apply({ ...current, tool_calls: [] });
-    }
-    if (over() && current.last_failure !== undefined) {
-      const { last_failure: _dropped, ...rest } = current;
-      apply(rest);
-    }
-
-    const droppedCalls = view.omitted_counts.tool_calls + (view.tool_calls.length - current.tool_calls.length);
-    const droppedFiles = view.omitted_counts.changed_files + (view.changed_files.length - current.changed_files.length);
-    const finalServed = served(current);
-    return {
-      ...current,
-      omitted_counts: { tool_calls: droppedCalls, changed_files: droppedFiles },
-      truncated: {
-        ...current.truncated,
-        // Same source as omitted_counts: one裁剪 produces both, so a caller can
-        // trust either.
-        tool_calls: droppedCalls > 0 || current.truncated.tool_calls,
-        changed_files: droppedFiles > 0 || current.truncated.changed_files,
-        text: view.truncated.text || current.assistant_text.length < view.assistant_text.length,
-        ...(total ? { total: true as const } : {}),
-        // The skeleton (ids, status, counts, snapshot) is irreducible. When the
-        // caller asks for less than it costs we say so — silently shipping 3x
-        // the requested ceiling is what made the old budget untrustworthy.
-        ...(finalServed > budget
-          ? { served_chars: finalServed, budget_chars: budget, over_budget: true as const }
-          : {}),
-      },
+    const reduceFiles = (count: number): void => {
+      omitted.changed_files += view.changed_files.length - count;
+      flags.changed_files = true;
+      view.changed_files = view.changed_files.slice(0, count);
     };
+    if (view.result_schema !== undefined) {
+      delete view.result_schema;
+      flags.result_schema = true;
+    }
+    if (over() && view.tool_calls.some(call => call.arguments.length > 1)) {
+      view.tool_calls = view.tool_calls.map(call => ({ ...call, arguments: '…' }));
+      flags.tool_calls = true;
+    }
+    if (over() && view.changed_files.length > 5) reduceFiles(5);
+    if (over() && view.tool_calls.length > 3) reduceCalls(3);
+    if (over() && view.assistant_text.length > 200) {
+      flags.text = true;
+      view.assistant_text = truncate(view.assistant_text, 200);
+    }
+    if (over() && view.assistant_text) {
+      flags.text = true;
+      view.assistant_text = '';
+    }
+    if (over() && view.changed_files.length) reduceFiles(0);
+    if (over() && view.tool_calls.length) reduceCalls(0);
+    if (over() && view.last_failure !== undefined) {
+      delete view.last_failure;
+      flags.last_failure = true;
+    }
+    if (over()) {
+      flags.over_budget = true;
+      flags.budget_chars = budget;
+      flags.served_chars = 0;
+      // The length field includes its own digits in the serialized response.
+      while (flags.served_chars !== served()) flags.served_chars = served();
+    }
+    return view;
   }
 
   private turnView(view: LoadedView, turn: number): LoadedView {
@@ -1299,7 +1367,11 @@ export class Bridge {
     // Keep the raw last-turn view and structured summary on one event snapshot.
     let resultSchema: ResultSchema | undefined;
     if (detail !== 'summary') {
-      try { resultSchema = this.structuredResultOf(sessionId, view, turn === undefined ? undefined : { turn, status }); } catch { /* optional projection */ }
+      try {
+        resultSchema = this.structuredResultOf(sessionId, view, turn === undefined ? undefined : { turn, status });
+      } catch (error) {
+        this.log.warn(`structured result unavailable for ${sessionId}: ${String(error)}`);
+      }
     }
     const built: ResultView = {
       session_id: sessionId,
@@ -1329,7 +1401,7 @@ export class Bridge {
       },
       ...(error === undefined ? {} : { error }),
       ...(lastFailure === undefined ? {} : { last_failure: lastFailure }),
-      ...(resultSchema === undefined ? {} : { result_schema: resultSchema }),
+      ...(detail === 'summary' ? {} : resultSchema === undefined ? { warnings: ['RESULT_SCHEMA_UNAVAILABLE'] } : { result_schema: resultSchema }),
     };
     return totalMaxChars === undefined ? built : this.enforceTotalBudget(built, totalMaxChars);
   }
@@ -1354,12 +1426,12 @@ export class Bridge {
   }): {
     actionable: boolean;
     waiting_on: 'nothing' | 'agent' | 'goal_round' | 'approval' | 'question' | 'queue' | 'human';
-    recommendation: 'wait' | 'approve' | 'answer' | 'send_message' | 'done';
+    recommendation: 'wait' | 'approve' | 'answer' | 'send_message' | 'review' | 'done';
     reason: string;
   } {
     const { status, agentStatus, pending, waiting, goal } = input;
-    const approvals = waiting.approvals.length;
-    const questions = waiting.questions.length;
+    const approvals = waiting.approvals.filter(row => row.source === 'parked').length;
+    const questions = waiting.questions.filter(row => row.source === 'parked').length;
     const armed = goal !== undefined && goal.activation === 'armed' && goal.phase === 'active';
     const pendingCount = pending.nextTurn + pending.nextStep;
 
@@ -1377,6 +1449,13 @@ export class Bridge {
         waiting_on: 'question',
         recommendation: 'answer',
         reason: `${questions} question(s) parked; the agent is waiting on a human (dsh_answer_question)`,
+      };
+    }
+    if (waiting.approvals.length || waiting.questions.length) {
+      return {
+        actionable: false, waiting_on: waiting.approvals.length ? 'approval' : 'question',
+        recommendation: 'review',
+        reason: 'Only the DSH log reports an open request. Check the host. The bridge can settle only parked ids.',
       };
     }
     if (agentStatus === 'running') {
@@ -1404,11 +1483,23 @@ export class Bridge {
       return {
         actionable: false,
         waiting_on: 'queue',
-        recommendation: 'send_message',
-        reason: `${pendingCount} queued item(s) with no driver: the agent is idle and no goal is armed, so nothing will consume them — push with dsh_send_message (mode=queue) or arm a goal`,
+        recommendation: 'review',
+        reason: `${pendingCount} queued item(s) with no driver observed. Check the queue and goal before sending more.`,
       };
     }
-    if (isTerminalStatus(status)) {
+    if (goal && goal.phase !== 'complete') {
+      return {
+        actionable: false, waiting_on: 'human', recommendation: 'review',
+        reason: `Goal is ${goal.phase} (${goal.activation}). Check goal.blocked_reason and revision before continuing.`,
+      };
+    }
+    if (status === 'unknown' || (isTerminalStatus(status) && status !== 'completed')) {
+      return {
+        actionable: false, waiting_on: 'human', recommendation: 'review',
+        reason: `Turn outcome is ${status}. Inspect activity and the turn result before continuing.`,
+      };
+    }
+    if (status === 'completed') {
       return {
         actionable: false,
         waiting_on: 'nothing',
@@ -1424,21 +1515,10 @@ export class Bridge {
     };
   }
 
-  /**
-   * One session read with progressively richer projections. `detail='status'` (default) is the
-   * historical task-status shape, byte for byte. `detail='session'` adds the
-   * long-form fields the retired `dsh_get_session` served (title, workspace,
-   * created_at, agent, bounded messages) — a strict superset, so nothing that
-   * used to be reachable became unreachable.
-   *
-   * The workspace-lock release below is a WRITE side effect that has always
-   * lived on this read path; `detail='session'` inherits it deliberately rather
-   * than silently dropping it (a dropped release leaks the lock until the next
-   * task-status poll).
-   */
+  /** Polling is observational. Dispatch reclaims inactive workspace reservations. */
   async getTaskStatus(
     sessionId: string,
-    detail: 'status' | 'session' | 'requests' | 'trace' = 'status',
+    detail: 'status' | HistoryPage['page']['view'] = 'status',
     maxItems?: number,
     maxChars?: number,
     query: HistoryQuery = {},
@@ -1457,6 +1537,7 @@ export class Bridge {
     workspace?: string;
     created_at?: string;
     agent?: { status: 'idle' | 'running'; inbox: { nextTurn: number; nextStep: number } };
+    activity?: ReturnType<typeof activityOf>;
     messages?: MessageRow[];
     page?: HistoryPage['page'];
     todos?: { content: string; status: string }[];
@@ -1466,7 +1547,7 @@ export class Bridge {
       /** True when something will progress this session without a new push. */
       actionable: boolean;
       waiting_on: 'nothing' | 'agent' | 'goal_round' | 'approval' | 'question' | 'queue' | 'human';
-      recommendation: 'wait' | 'approve' | 'answer' | 'send_message' | 'done';
+      recommendation: 'wait' | 'approve' | 'answer' | 'send_message' | 'review' | 'done';
       reason: string;
     };
     /** Read snapshot markers (P1-03): pair this call's fields by revision. */
@@ -1475,15 +1556,21 @@ export class Bridge {
     if (query.before_seq !== undefined && query.after_seq !== undefined) {
       throw new BridgeError('INVALID_ARGUMENT', 'Use either before_seq or after_seq');
     }
-    if (detail === 'status' && Object.values(query).some(v => v !== undefined)) {
-      throw new BridgeError('INVALID_ARGUMENT', 'Use detail=session, requests or trace to page or select a turn');
+    if (detail === 'status' && (maxItems !== undefined || maxChars !== undefined || Object.values(query).some(v => v !== undefined))) {
+      throw new BridgeError('INVALID_ARGUMENT', 'Use a history detail to select, page or limit events');
+    }
+    if (query.offset !== undefined && query.seq === undefined) throw new BridgeError('INVALID_ARGUMENT', 'offset requires seq');
+    if (query.seq !== undefined && (detail !== 'events' || query.turn !== undefined || maxItems !== undefined
+      || query.before_seq !== undefined || query.after_seq !== undefined)) {
+      throw new BridgeError('INVALID_ARGUMENT', 'Use seq alone with optional offset, max_chars and detail=events');
     }
     const view = await this.loadView(sessionId);
     if (query.turn !== undefined && !view.events.some(e => e.type === 'turn/start' && e.data.turn === query.turn)) {
       throw new BridgeError('TURN_NOT_FOUND', `No turn ${query.turn} in this session`);
     }
-    const status = this.statusOf(sessionId, view);
-    this.releaseWorkspaceIfTerminal(sessionId, status);
+    const waiting = this.relays.waitingFor(sessionId, view.events);
+    const status = this.statusOf(sessionId, view, waiting);
+    const observed = Date.now();
     const pending = pendingOf(view.agent, view.events);
     const span = lastTurnSpan(view.events);
     const extras = this.sessionExtras(sessionId, view.events);
@@ -1505,7 +1592,6 @@ export class Bridge {
               query, detail,
             ),
           };
-    const waiting = this.relays.waitingFor(sessionId, view.events);
     return {
       session_id: sessionId,
       status,
@@ -1516,6 +1602,7 @@ export class Bridge {
         : { execution_origin: extras.goal !== undefined && extras.goal.activation === 'armed' ? ('goal' as const) : ('manual' as const) }),
       pending,
       waiting,
+      activity: activityOf(view.events, span, observed),
       next: this.nextActionOf({
         status,
         ...(view.agent === undefined ? {} : { agentStatus: view.agent.status }),
@@ -1527,7 +1614,7 @@ export class Bridge {
       updated_at: lastEventTime(view.events),
       ...session,
       snapshot: {
-        observed_at: new Date().toISOString(),
+        observed_at: new Date(observed).toISOString(),
         ...(view.events.at(-1) === undefined ? {} : { last_event_seq: view.events.at(-1)!.seq }),
       },
       ...extras,
@@ -1691,10 +1778,19 @@ export class Bridge {
     });
   }
 
+  private goalReceipt(value: GoalStartResult, shared: boolean, requestId?: string): GoalStartResult {
+    const receipt_storage = requestId ? (this.savedGoals.has(requestId) ? 'disk' : 'memory') : undefined;
+    return {
+      ...value,
+      ...(receipt_storage ? { receipt_storage } : {}),
+      ...(shared ? { existing_goal_reused: true, revision_unchanged: true } : {}),
+    };
+  }
+
   async startGoal(input: StartGoalInput): Promise<GoalStartResult> {
     const plan = input.plan?.trim() ?? '';
     const objective = plan === '' ? input.goal.trim() : `${input.goal.trim()}\n\nPlan:\n${plan}`;
-    if (objective === '') throw new BridgeError('EMPTY_GOAL', 'goal must not be empty');
+    if (!input.goal.trim()) throw new BridgeError('EMPTY_GOAL', 'goal must not be empty');
     const fingerprint = fingerprintRequest({
       workspace: input.workspace,
       goal: objective,
@@ -1712,7 +1808,7 @@ export class Bridge {
         return this.startGoalInWorkspace(input, objective, fingerprint, workspace);
       });
     });
-    return shared ? { ...value, existing_goal_reused: true, revision_unchanged: true } : value;
+    return { ...this.goalReceipt(value, shared, input.request_id), read_only_lock_hint: this.isReadOnlySession(value.session_id) };
   }
 
   private async startGoalInWorkspace(
@@ -1728,6 +1824,7 @@ export class Bridge {
     }
     let sessionId = input.session_id;
     let createdHere = false;
+    let warnings: string[] | undefined;
     const workspacePath = resolvedWorkspace.path;
     const lockOverride = input.workspace_lock_override === true;
     // Bridge-level concurrency classification only: a read-only audit coexists
@@ -1761,10 +1858,12 @@ export class Bridge {
         sessionId = replaceCandidate;
       }
       if (sessionId === undefined || sessionId === '') {
+        if (input.expected_revision !== undefined) throw new BridgeError('REVISION_CONFLICT', 'No matching goal for expected_revision');
         this.assertMutableWorkspaceAvailable(workspacePath, undefined, { override: lockOverride, readOnly: requestedReadOnly });
         const created = await this.createSessionInWorkspace(resolvedWorkspace, titleFromGoal(objective));
         sessionId = created.session_id;
         createdHere = true;
+        warnings = created.warnings;
       }
     }
     const view = await this.loadView(sessionId);
@@ -1779,6 +1878,7 @@ export class Bridge {
       // the lock's pre-load reservation is unnecessary.)
       await this.ensureAgent(sessionId);
       const current = nativeGet(host, sessionId);
+      if (input.expected_revision !== undefined && !current) throw new BridgeError('REVISION_CONFLICT', 'No goal for expected_revision');
       if (input.expected_revision !== undefined && current !== undefined && input.expected_revision !== current.revision) {
         throw new BridgeError('REVISION_CONFLICT',
           `expected_revision mismatch: expected ${input.expected_revision}, but current revision is ${current.revision}`);
@@ -1811,7 +1911,8 @@ export class Bridge {
       if (input.request_id !== undefined && input.request_id !== '') {
         this.rememberRequestId(input.request_id, { sessionId, fingerprint, goalId: native.id });
       }
-      return await this.mapStartNative(sessionId, nativeGoalWire(sessionId, native));
+      const result = await this.mapStartNative(sessionId, nativeGoalWire(sessionId, native));
+      return warnings ? { ...result, warnings } : result;
     });
   }
 
@@ -1868,7 +1969,7 @@ export class Bridge {
           return action === 'pause' ? { ...mapped, checkpoint_revision: native.revision } : mapped;
         });
       }));
-    return shared ? { ...value, existing_goal_reused: true, revision_unchanged: true } : value;
+    return this.goalReceipt(value, shared, input.request_id);
   }
 
   async stopGoal(sessionId: string): Promise<{

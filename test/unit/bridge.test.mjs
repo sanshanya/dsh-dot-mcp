@@ -197,7 +197,7 @@ test('sendMessage: empty message rejected', async () => {
 });
 
 test('sendMessage: unknown session rejected', async () => {
-  const bridge = makeBridge({ persistence: { open: async () => { throw new Error('nope'); } } });
+  const bridge = makeBridge({ persistence: { open: async () => { throw Object.assign(new Error('absent'), { name: 'SessionPersistenceNotFoundError' }); } } });
   await assert.rejects(() => bridge.sendMessage('session-unknown', 'hello'), (error) => {
     assert.equal(error.code, 'SESSION_NOT_FOUND');
     return true;
@@ -571,7 +571,7 @@ test('F2: detail=session is a strict superset of the retired get_session view', 
   assert.deepEqual(merged.messages, session.messages);
 });
 
-test('F3/F9: the default projection is unchanged and still releases the workspace lock', async () => {
+test('status polling leaves workspace ownership unchanged and dispatch reclaims idle locks', async () => {
   const { bridge } = makeStatefulBridge();
   const started = await bridge.startGoal({ workspace: 'ws-1', goal: 'lock me' });
 
@@ -580,15 +580,17 @@ test('F3/F9: the default projection is unchanged and still releases the workspac
     assert.equal(key in status, false, `detail=status must not start emitting ${key}: polling cost would jump`);
   }
 
-  // The lock release on this read path is a side effect the merge must keep —
-  // rebuilding the merged tool on get_session would silently leak the lock.
-  let releases = 0;
-  const original = bridge.releaseWorkspaceIfTerminal.bind(bridge);
-  bridge.releaseWorkspaceIfTerminal = (...args) => { releases += 1; return original(...args); };
-  await bridge.getTaskStatus(started.session_id);
-  assert.equal(releases, 1, 'detail=status must release the lock');
-  await bridge.getTaskStatus(started.session_id, 'session');
-  assert.equal(releases, 2, 'detail=session must release the lock too');
+  const id = started.session_id;
+  await bridge.updateGoal({ session_id: id, action: 'pause' });
+  const workspace = (await bridge.resolveWorkspace('ws-1')).path;
+  bridge.workspaceGuard.acquireMutableLock(workspace, id, 'idle');
+  const lock = bridge.workspaceGuard.getLock(workspace);
+  for (const detail of ['status', 'session', 'events']) {
+    await bridge.getTaskStatus(id, detail);
+    assert.equal(bridge.workspaceGuard.getLock(workspace), lock);
+  }
+  const replacement = await bridge.startGoal({ workspace: 'ws-1', goal: 'new work' });
+  assert.equal(bridge.workspaceGuard.getLock(workspace).sessionId, replacement.session_id);
 });
 
 test('D-3: a pause through dsh_control_goal reports checkpoint_revision', async () => {
@@ -678,7 +680,7 @@ test('P1: next names the blocker instead of leaving a queued-but-idle snapshot a
   const queued = await bridge.getTaskStatus(started.session_id);
   assert.equal(queued.next.actionable, false);
   assert.equal(queued.next.waiting_on, 'queue');
-  assert.equal(queued.next.recommendation, 'send_message');
+  assert.equal(queued.next.recommendation, 'review');
   assert.match(queued.next.reason, /no driver/);
   agent.inbox.nextStep.length = 0;
 
@@ -692,10 +694,10 @@ test('P1: next names the blocker instead of leaving a queued-but-idle snapshot a
   assert.equal(parked.next.actionable, false);
   bridge['relays']['approvals'].delete('approval-9');
 
-  // Nothing pending and a finished turn: done, and it says so.
-  const done = await bridge.getTaskStatus(started.session_id);
-  assert.equal(done.next.waiting_on, 'nothing');
-  assert.equal(done.next.recommendation, 'done');
+  const paused = await bridge.getTaskStatus(started.session_id);
+  assert.equal(paused.next.waiting_on, 'human');
+  assert.equal(paused.next.recommendation, 'review');
+  assert.match(paused.next.reason, /paused/);
 });
 
 // ── native DSH tools (1.0.0, DSH 0.3 root registry) ────────────────────────

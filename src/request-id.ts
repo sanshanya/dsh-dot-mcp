@@ -3,9 +3,15 @@
  * reserved before any async work starts, so overlapping retries cannot enqueue
  * the operation twice. Completed goal records are restored by the facade.
  */
+import { createHash } from 'node:crypto';
 import { BridgeError } from './errors.js';
 
-const REQUEST_ID_CAP = 256;
+export const REQUEST_ID_CAP = 256;
+
+/** v1 stored the JSON itself. Normalize on load without rewriting on reads. */
+export function payloadDigest(json: string): string {
+  return createHash('sha256').update(json).digest('hex');
+}
 
 /** One resolved request_id replay record. */
 export interface RequestRecord {
@@ -84,5 +90,5 @@ export function fingerprintRequest(input: Record<string, unknown>): string {
     if (value === undefined) continue;
     canonical[key] = value;
   }
-  return JSON.stringify(canonical);
+  return payloadDigest(JSON.stringify(canonical));
 }

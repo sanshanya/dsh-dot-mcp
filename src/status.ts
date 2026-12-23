@@ -20,7 +20,7 @@ export type BridgeStatus =
   | 'max-tokens' // last turn ended max-tokens (DSH turn-end reason)
   | 'interrupted' // last turn ended interrupted (crash-orphan closed on reload)
   | 'forked' // fork seed closes an inherited open turn; not task completion
-  | 'unknown'; // session not live and has no persisted log
+  | 'unknown'; // no durable outcome for the latest turn or cold session
 
 export interface StatusInput {
   /** Whether the session is live in this process. */
@@ -54,7 +54,9 @@ export function deriveStatus(input: StatusInput): BridgeStatus {
   if (input.pendingQuestions > 0) return 'waiting_for_user';
   if (input.agentStatus === 'running') return 'running';
   if (input.hasPendingInbox) return 'queued';
-  const last = lastTurnEnd(input.events);
+  const boundary = input.events.findLast(e => e.type === 'turn/start' || e.type === 'turn/end');
+  if (boundary?.type === 'turn/start') return 'unknown';
+  const last = boundary?.data;
   if (last === undefined) return input.live === false ? 'unknown' : 'idle';
   switch (last.reason.kind) {
     case 'completed':

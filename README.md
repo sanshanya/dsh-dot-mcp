@@ -30,7 +30,7 @@ dsh plugin --profile web add /path/to/this/tree
 ```
 
 The profile links this checkout. Rebuild after edits and reload the plugin
-in DSH to load the new code. **v1.5.0** was tested with a local DSH
+in DSH to load the new code. **v1.5.1** was tested with a local DSH
 **0.3.0-rc.2** checkout and the **0.3.0-rc.4** package. The compatibility
 range is declared in `engines.dsh` (`^0.3.0-rc.2`).
 
@@ -41,8 +41,8 @@ from the settings panel):
 
 | Surface | Tools | `tools/list` | For |
 | --- | --- | --- | --- |
-| `core` (default) | **13** | 8,393 chars · ≈2.3k tokens | one door per intent |
-| `full` | **15** | 9,463 chars · ≈2.6k tokens | + delivery receipt, plaintext credentials |
+| `core` (default) | **13** | 8,343 chars · ≈2.3k tokens | one door per intent |
+| `full` | **15** | 9,362 chars · ≈2.6k tokens | + delivery receipt, plaintext credentials |
 
 The bridge keeps read-only tools separate from actions so clients can apply
 MCP permission hints independently. DSH decides which operations require
@@ -61,21 +61,65 @@ detect changed parameters. Check `bridge.version` and `bridge.artifact_sha256` t
 | The user's own requests | `dsh_get_task_status` with `detail="requests"` |
 | Dialogue without host reminders | `dsh_get_task_status` with `detail="session"` |
 | What ran in turn 2 | `dsh_get_task_status` with `detail="trace", turn=2` |
+| Index every event from the beginning | `dsh_get_task_status` with `detail="events", after_seq=-1` |
+| Continue a long row | `dsh_get_task_status` with `seq` and the previous row's `next_offset` as `offset` |
 | Turn 2 outcome, files and errors | `dsh_get_result` with `turn=2` |
 
 History starts newest first. Pass `page.next_before_seq` as `before_seq` to
 go back, or `snapshot.last_event_seq` as `after_seq` for later events in
 ascending order. Follow `page.next_after_seq` while `page.has_more` is true.
-Use one cursor at a time and keep the same filter. Each page bounds both row
-count and text. A `truncated` row can be reread with a larger `max_chars`.
-Trace calls carry argument JSON in `text`. Pair calls and results by turn
-and `call_id`. File paths are those named by edit tools. Shell writes need
-inspection of the trace.
+Use one cursor at a time and keep the same filter. A full cursor walk over a
+fixed snapshot counts each sequence once. On each page, `scanned` equals the
+number of returned rows plus the sum of `page.filtered`. The reasons cover
+other turns, events outside the requested view, injected messages, messages
+without visible text and replayed results. `page.limited_by` identifies a row
+or text limit. The event index keeps repeated results with `replay_of`.
+Lifecycle events and injected context appear as metadata. Only public message
+text, tool arguments and tool result text are included. Non-text message
+blocks are counted and private reasoning stays out of the response.
+
+**Page movement and text continuation are independent.** A row can have
+`next_offset` even on the last page. For example, given a row with `seq=42`
+and `next_offset=4000`, call `dsh_get_task_status` again with the following
+arguments and append the returned `text` until `next_offset` disappears.
+
+```json
+{ "session_id": "your-session-id", "seq": 42, "offset": 4000 }
+```
+
+Offsets count UTF-16 code units. Copy the returned value to preserve emoji.
+The chunk contains only the source text. Do not pass a turn or page cursor
+with `seq`. Pair trace calls and results by turn, step and `call_id`.
+File paths come from edit arguments. Inspect the trace for shell writes.
 
 The `turn` filter on status applies to history only. Top-level status and
 `next` always describe the session now. For a historical verdict use
 `dsh_get_result(turn=...)`. Omit `turn` for the latest turn and the current
-goal projection.
+goal projection. Check `truncated` and `omitted_counts` even with
+`detail="full"`. The host still limits assistant text and the call list.
+Recover individual text and arguments from the paged trace. When a response
+cannot fit `total_max_chars`, `truncated.over_budget` reports the actual size.
+
+### Reading progress and handling retries
+
+- `activity` gives the last event, time since that event, and any open turn,
+  step and unmatched tool calls. Silence alone never triggers a retry or a
+  timeout. An open turn without a live driver can have status `unknown`.
+- `next.recommendation="review"` means inspect the current state before acting.
+  Check queued messages, a paused or blocked goal, and any failed turn.
+  Only `source="parked"` ids can be settled through this bridge. For log-only
+  requests check DSH. Polling never sends another message or releases a lock.
+- A filtered session search reports missing metadata in `page.unavailable`.
+  Cold sessions can lack a cached title or update time. Remove the filter
+  and inspect the session by id when completeness matters.
+- An existing session with failed setup returns `SESSION_PARTIAL` with the id,
+  stage and initial message state. Check `warnings` after a successful create.
+  A missing native tool result has unknown effects. Inspect before retrying.
+- Use a stable `request_id` for message sends and goal start, revise, pause or
+  resume. `receipt_storage="memory"` means a restart loses the retry record.
+  Disk receipts also have a retention limit of 256 entries and a 64 KiB
+  ceiling for message receipts. An expired key can dispatch work again.
+  Unknown keys and arguments unused by a goal action are rejected.
 
 ### Starting and controlling work
 
@@ -83,7 +127,8 @@ Call `dsh_health(options=true)` for the preset and model catalog. Supply
 `preset` or a `provider` and `model` pair to `dsh_create_session` when
 overriding defaults. For a goal on that session, pass its id and workspace to
 `dsh_control_goal(action="start", ...)`. A goal's `read_only` flag only affects
-workspace locking. DSH retains control of permissions and sandboxing.
+workspace locking for newly created sessions. The response reports the
+effective `read_only_lock_hint`. DSH retains control of permissions and sandboxing.
 
 | Intent | Tool |
 | --- | --- |
@@ -97,9 +142,8 @@ workspace locking. DSH retains control of permissions and sandboxing.
 | Execute a native tool | `dsh_tool_call` through the DSH executor, including its guards and approvals |
 | Check delivery on full | `dsh_message_status` with the original `request_id` and `session_id` |
 
-The full tool effect matrix, module ownership and wire vocabulary live in
-[ARCHITECTURE.md](ARCHITECTURE.md); the frozen tool names the real-boundary
-tiers assert are in `test/integration/frozen-wire.mjs`.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for tool effects and module ownership.
+The integration tests check tool names against `test/integration/frozen-wire.mjs`.
 
 ## Configuration
 
@@ -140,22 +184,27 @@ stay file-only by design — changing a listener always needs a restart.
 - **No secret scrubbing.** Tool outputs and logs carry caller/agent text
   verbatim, and `dsh_credential_status` returns plaintext provider credential
   values. Connect nothing you would not hand your API keys to.
+- **Retry records.** New writes to `message-receipts.json` and
+  `goal-requests.json` store SHA-256 digests for payloads. Earlier versions
+  wrote JSON payloads in fingerprint fields. The bridge converts old keys in
+  memory on startup. Each file changes on its next successful save. Old
+  files and backups may still contain text. The DSH session log is unchanged.
 - **Approvals relay verbatim.** The host's own hooks decide what asks; when no
   GUI is attached, every question reaches the remote driver and its model.
   Whoever you connect as the MCP client *is* the approval authority.
 
 ## Verification tiers
 
-Measured on the DSH 0.3.0-rc.4 baseline: 307 unit tests green, and the packed
+Measured on the DSH 0.3.0-rc.4 baseline: 319 unit tests green, and the packed
 release lane green against the real host (both integration lanes).
 
 | Tier | Command | What it proves |
 | --- | --- | --- |
-| Unit | `npm test` | 307 tests: synthetic contexts, isolated host-service fixtures |
+| Unit | `npm test` | 319 tests covering synthetic contexts, isolated host-service fixtures |
 | Release | `npm run test:release` | packs this tree, installs the tarball + official `dsh@0.3.0-rc.4` into a throwaway dir, runs the CLI lane and the real-host lane |
 | Live | `BRIDGE_DSH_DIR=... npm run test:live` | boots a real harness checkout and asserts the served `core` vocabulary |
 | Probe | `npm run probe -- --expect-sha <sha>` | read-only live check: prints the artifact identity first, asserts the running code is the build you published |
-| Golden | `npm run test:golden` | drives the frozen doors over the real wire against a living **`full`-surface** test instance (0.9.x last measured: 87 pass · 0 fail; the 1.5.0 15-door surface is covered by the unit and release lanes) |
+| Golden | `npm run test:golden` | drives the frozen doors over the real wire against a living **`full`-surface** test instance (0.9.x last measured: 87 pass · 0 fail; the 1.5.1 15-door surface is covered by the unit and release lanes) |
 
 ## License
 

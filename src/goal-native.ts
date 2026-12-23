@@ -259,6 +259,9 @@ export interface GoalStartResult {
   status: string;
   goal: NativeGoalWire;
   continuation_required: boolean;
+  receipt_storage?: 'memory' | 'disk';
+  read_only_lock_hint?: boolean;
+  warnings?: string[];
   next_tool_call?: { tool: string; arguments: Record<string, unknown> };
   existing_goal_reused?: boolean;
   revision_unchanged?: boolean;
@@ -274,8 +277,8 @@ export function mapGoalStartNative(
   extras?: { existing_goal_reused?: boolean; revision_unchanged?: boolean },
 ): GoalStartResult {
   // Loop contract: an armed active goal keeps driving rounds; keep waiting.
-  const running = status === 'running' || status === 'queued'
-    || (goal.phase === 'active' && goal.activation === 'armed');
+  const waiting = status === 'waiting_for_user' || status === 'waiting_for_approval';
+  const running = status === 'running' || (!waiting && goal.phase === 'active' && goal.activation === 'armed');
   return {
     session_id: sessionId,
     status,

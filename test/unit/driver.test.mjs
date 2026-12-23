@@ -52,10 +52,10 @@ const events = [
   result(13, 2, 'ok'), reply(14, 2, 'later'), event(15, 'turn/end', { turn: 2, reason: { kind: 'completed' } }),
 ];
 const header = { id: 's', cwd: '/work', createdAt: 1 };
-function persisted() {
+function persisted(log = events) {
   return fixture({ sessionPersistence: { open: async (id, mode) => {
     assert.equal(mode, 'read');
-    return { header, read: async () => ({ events }), close: async () => {} };
+    return { header, read: async () => ({ events: log }), close: async () => {} };
   } } });
 }
 
@@ -89,7 +89,7 @@ test('exclusive cursors page both ways across compaction, reused ids and gaps', 
       const { messages, page } = historyPage(events, 2, 100, query, 'trace');
       seen.push(...messages.map(m => m.seq));
       if (!page.has_more) {
-        assert.deepEqual(Object.keys(page).sort(), ['has_more', 'order']);
+        assert.equal(page.next_before_seq ?? page.next_after_seq, undefined);
         break;
       }
       query = forward ? { after_seq: page.next_after_seq } : { before_seq: page.next_before_seq };
@@ -160,6 +160,7 @@ test('catalog is opt-in, invalid selections fail before create and routing prece
   assert.equal(lookups, 0);
   const { create_options: catalog } = await call('dsh_health', { options: true });
   assert.deepEqual(catalog.presets, ['standard', 'other']);
+  assert.deepEqual(catalog.unavailable_presets, ['bad']);
   assert.equal(catalog.routes[1].unavailable, true);
   for (const invalid of [{ preset: 'bad' }, { model: 'm' }, { provider: 'p', model: 'x' }]) {
     await call('dsh_create_session', { workspace: 'w', initial_message: 'oops', ...invalid }, 'INVALID_ARGUMENT');
@@ -167,6 +168,7 @@ test('catalog is opt-in, invalid selections fail before create and routing prece
   assert.deepEqual(operations, []);
   const view = await call('dsh_create_session', { workspace: 'w', initial_message: 'hello', preset: 'other', provider: 'p', model: 'm' });
   assert.equal(view.preset, 'other');
+  assert.equal(view.warnings, undefined);
   assert.deepEqual(operations, ['other', { provider: 'p', model: 'm' }, 'hello']);
 });
 
@@ -220,4 +222,240 @@ test('native tool discovery can read just names or one exact schema', async t =>
   const one = await call('dsh_tools', { session_id: 's', name: 'read' });
   assert.equal(one.count, 1);
   assert.deepEqual(one.tools, [rows[0]]);
+});
+
+test('every sequence is indexed and each filtered event counted once across both cursor directions', () => {
+  for (const detail of ['events', 'requests', 'session', 'trace']) {
+    for (const forward of [true, false]) {
+      let query = forward ? { after_seq: -1 } : {};
+      const seen = [], filtered = {};
+      let scanned = 0;
+      for (let i = 0; i < 30; i++) {
+        const { messages, page } = historyPage(events, 1, 100, query, detail);
+        assert.equal(page.view, detail);
+        scanned += page.scanned;
+        for (const [key, count] of Object.entries(page.filtered)) filtered[key] = (filtered[key] ?? 0) + count;
+        seen.push(...messages);
+        if (!page.has_more) break;
+        assert.equal(page.limited_by, 'max_items');
+        query = forward ? { after_seq: page.next_after_seq } : { before_seq: page.next_before_seq };
+      }
+      assert.equal(scanned, events.length);
+      assert.equal(scanned, seen.length + Object.values(filtered).reduce((a, b) => a + b, 0));
+      assert.doesNotMatch(JSON.stringify(seen), /private|noise/);
+      if (detail === 'events') {
+        assert.deepEqual(filtered, {});
+        assert.deepEqual(seen.map(m => m.seq), (forward ? events : events.toReversed()).map(e => e.seq));
+        assert.equal(seen.find(m => m.seq === 10).replay_of, 4);
+        assert.equal(seen.find(m => m.seq === 9).metadata_only, true);
+        assert.equal(seen.find(m => m.seq === 5).non_text_blocks, 1);
+      } else {
+        assert.equal(filtered.injected, 2);
+        if (detail === 'trace') assert.equal(filtered.replayed_result, 1);
+      }
+    }
+  }
+  const scoped = historyPage(events, 20, 100, { turn: 2 }, 'events');
+  assert.equal(scoped.page.filtered.other_turn, 8);
+});
+
+test('MCP reassembles over 100k UTF-16 units without markers or split pairs', async t => {
+  const original = '字'.repeat(99) + '🌍' + '中文🌙'.repeat(35000) + '\r\n   ';
+  const call = await connect(t, persisted([events[0], human(1, original)]));
+  const read = args => call('dsh_get_task_status', { session_id: 's', ...args });
+  let row = (await read({ detail: 'requests', max_chars: 100 })).messages[0];
+  assert.equal(row.next_offset, 99);
+  const parts = [row.text];
+  while (row.next_offset !== undefined) {
+    const offset = row.next_offset;
+    row = (await read({ seq: row.seq, offset, max_chars: 100000 })).messages[0];
+    assert.equal(row.text_chars, original.length);
+    assert.equal(row.offset, offset);
+    assert.equal(row.text.isWellFormed(), true);
+    parts.push(row.text);
+  }
+  assert.equal(parts.join(''), original);
+  for (const args of [{ seq: 1, offset: 100 }, { seq: 1, offset: 200001 }, { seq: 1, turn: 1 },
+    { detail: 'events', offset: 1 }, { max_chars: 500 }, { seq: 1, before_seq: 3 }]) {
+    await call('dsh_get_task_status', { session_id: 's', ...args }, 'INVALID_ARGUMENT');
+  }
+  await call('dsh_get_task_status', { session_id: 's', seq: 2 }, 'EVENT_NOT_FOUND');
+});
+
+test('open turn, idle queues and tool waits never inherit a previous completion', async t => {
+  const extended = [...events, event(16, 'turn/start', { turn: 3 }),
+    event(17, 'tool/call', { turn: 3, step: 2, name: 'fetch', callId: 'c', arguments: '{}' })];
+  const call = await connect(t, persisted(extended));
+  const poll = () => call('dsh_get_task_status', { session_id: 's' });
+  const open = await poll();
+  assert.equal(open.status, 'unknown');
+  assert.equal(open.next.recommendation, 'review');
+  assert.equal(open.activity.open_turn, 3);
+  assert.equal(open.activity.step, 2);
+  assert.equal(open.activity.last_event, 'tool/call');
+  assert.equal(open.activity.pending_tools, 1);
+  assert.deepEqual(open.activity.oldest_pending_tool, { seq: 17, name: 'fetch' });
+  assert.equal(open.activity.since_event_ms, Date.parse(open.snapshot.observed_at) - 1017);
+  assert.equal((await call('dsh_get_result', { session_id: 's' })).status, 'unknown');
+  extended.push(event(18, 'tool/result', { ...result(18, 3, 'ok').data, step: 2 }));
+  assert.equal((await poll()).activity.pending_tools, undefined);
+  for (const reason of ['blocked', 'interrupted', 'aborted', 'max-tokens', 'error', 'completed']) {
+    extended.push(event(19, 'turn/end', { turn: 3, reason: { kind: reason } }));
+    const ended = await poll();
+    assert.equal(ended.next.recommendation, reason === 'completed' ? 'done' : 'review');
+    extended.pop();
+  }
+});
+
+test('list_sessions probes beyond 100 and discloses unknown cold metadata', async t => {
+  const headers = Array.from({ length: 101 }, (_, i) => ({ ...header, id: 's' + i, createdAt: 1 + i }));
+  const call = await connect(t, fixture({ sessionPersistence: { list: async () => headers.map(header => ({ header })) } }));
+  const first = await call('dsh_list_sessions', { limit: 100 });
+  assert.equal(first.sessions.length, 100);
+  assert.equal(first.page.next_offset, 100);
+  assert.equal(first.page.has_more, true);
+  const last = await call('dsh_list_sessions', { limit: 100, offset: first.page.next_offset });
+  assert.equal(last.page.has_more, false);
+  assert.deepEqual(last.sessions.map(s => s.session_id), ['s0']);
+  const missing = await call('dsh_list_sessions', { query: 'search', updated_after: '2000-01-01T00:00:00Z' });
+  assert.deepEqual(missing.page.unavailable, { title: 101, updated_at: 101 });
+});
+
+test('reject ignored goal arguments and do not interpret a read failure as an absent session', async t => {
+  const bridge = fixture({ sessionPersistence: { open: async () => { throw new Error('corrupt'); } } });
+  const call = await connect(t, bridge);
+  for (const args of [{ action: 'stop', expected_revision: 1 }, { action: 'pause', goal: 'ignored' },
+    { action: 'resume', workspace_lock_override: true }, { action: 'revise' }]) {
+    await call('dsh_control_goal', { session_id: 's', ...args }, 'INVALID_ARGUMENT');
+  }
+  await call('dsh_create_session', { workspace: 'w', initial_message: '  ' }, 'INVALID_ARGUMENT');
+  await call('dsh_get_task_status', { session_id: 's' }, 'SESSION_READ_FAILED');
+  assert.equal(bridge.managed.size, 0);
+  for (const tool of Object.values(createMcpServer(bridge, 'full')._registeredTools)) {
+    assert.equal(tool.inputSchema.safeParse({ unexpected: 'ignored?' }).success, false);
+  }
+});
+
+test('missing, mismatched or ambiguous native responses never claim success', async () => {
+  for (const results of [[], [{ callId: 'wrong', result: { isError: false } }], [{}, {}]]) {
+    const bridge = fixture({ agents: { get: () => ({ id: 's' }) }, tools: { execute: async () => ({ results }) } });
+    await assert.rejects(bridge.callNativeTool('s', 'test', {}), { code: 'TOOL_RESULT_MISSING' });
+  }
+});
+
+test('all total budget boundaries include final flags, omission counts and size digits', async () => {
+  const bridge = persisted();
+  const view = await bridge.getResult('s', 100, 'full');
+  view.tool_calls[0].arguments = 'x'.repeat(2000);
+  view.error = { code: 'TEST', message: 'm'.repeat(200) };
+  let stubbed = false, exceeded = false;
+  for (let budget = 500; budget < 3100; budget++) {
+    const next = bridge.enforceTotalBudget(structuredClone(view), budget);
+    const size = JSON.stringify(next, null, 2).length;
+    if (next.truncated.over_budget) {
+      exceeded = true;
+      assert.ok(size > budget);
+      assert.equal(next.truncated.served_chars, size);
+    } else assert.ok(size <= budget);
+    if (!next.result_schema) assert.equal(next.truncated.result_schema, true);
+    if (!next.last_failure) assert.equal(next.truncated.last_failure, true);
+    if (next.tool_calls[0]?.arguments === '…') {
+      stubbed = true;
+      assert.equal(next.truncated.tool_calls, true);
+      assert.equal(next.omitted_counts.tool_calls, 0);
+    }
+  }
+  assert.ok(stubbed && exceeded);
+});
+
+test('legacy receipt fingerprints remain replayable and new writes never copy message text', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'receipts-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const old = { request_id: 'rid', session_id: 's', mode: 'queue', accepted_at: '2025-01-01',
+    payload_hash: JSON.stringify({ session_id: 's', message: 'private-message', mode: 'queue' }) };
+  await writeFile(join(dir, 'message-receipts.json'), JSON.stringify({ receipts: [old] }));
+  await writeFile(join(dir, 'goal-requests.json'), JSON.stringify({ records: [['gid', { sessionId: 's', fingerprint: '{"goal":"secret"}' }]] }));
+  const bridge = fixture({}, { dshHome: dir });
+  const replay = await bridge.sendMessage('s', 'private-message', 'rid');
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.receipt_storage, 'disk');
+  assert.match(bridge.messageStatus('s', 'rid').payload_hash, /^[0-9a-f]{64}$/);
+  const { fingerprintRequest } = await import('../../lib/request-id.js');
+  assert.equal(bridge.goalRequests.get('gid').fingerprint, fingerprintRequest({ goal: 'secret' }));
+  assert.doesNotMatch(fingerprintRequest({ goal: 'secret' }), /secret/);
+});
+
+test('log-only approvals are visible without offering an unusable bridge action', async t => {
+  const call = await connect(t, persisted([...events, event(16, 'approval/asked', { id: 'host', toolName: 'read' })]));
+  const status = await call('dsh_get_task_status', { session_id: 's' });
+  assert.equal(status.waiting.approvals[0].source, 'log');
+  assert.equal(status.next.waiting_on, 'approval');
+  assert.equal(status.next.recommendation, 'review');
+  const { mapGoalStartNative } = await import('../../lib/goal-native.js');
+  for (const state of ['waiting_for_user', 'waiting_for_approval']) {
+    const result = mapGoalStartNative('s', state, { phase: 'active', activation: 'armed' });
+    assert.equal(result.continuation_required, false);
+  }
+});
+
+test('partially created sessions report their id, stage, warnings and initial delivery', async t => {
+  let sent = 0;
+  const agents = new Map();
+  const bridge = fixture({
+    sessionPersistence: { list: async () => { throw new Error('unavailable'); } },
+    workspaceRegistry: { list: () => [{ ...registry.list()[0], async attachSession() { throw new Error('unavailable'); } }] },
+    llm: { isModelInCatalog: async () => true },
+    agents: {
+      get: id => agents.get(id), list: () => [...agents.values()],
+      async create({ sessionId: id }) {
+        const agent = { id, status: 'idle', inbox: { nextStep: [], nextTurn: [] },
+          session: { header: { ...header, id }, snapshotEvents: () => [] },
+          model: { select() { throw new Error('unavailable'); } }, followup() { sent++; } };
+        agents.set(id, agent);
+        return { agent };
+      },
+    },
+  });
+  const call = await connect(t, bridge);
+  const health = await call('dsh_health');
+  assert.equal(health.sessions.persisted, null);
+  assert.deepEqual(health.warnings, ['SESSION_LIST_FAILED']);
+  const { error } = await call('dsh_create_session', {
+    workspace: 'w', title: 'title', initial_message: 'hello', provider: 'p', model: 'm',
+  }, 'SESSION_PARTIAL');
+  assert.equal(error.retryable, false);
+  assert.equal(error.details.stage, 'model_selection');
+  assert.equal(error.details.initial_message, 'not_sent');
+  assert.deepEqual(error.details.warnings, ['WORKSPACE_ATTACH_FAILED', 'TITLE_SERVICE_UNAVAILABLE']);
+  assert.ok(agents.has(error.details.session_id));
+  assert.equal(sent, 0);
+  const created = await call('dsh_create_session', { workspace: 'w', title: 'title' });
+  assert.deepEqual(created.warnings, error.details.warnings);
+  const receipt = await call('dsh_send_message', { session_id: created.session_id, message: 'once', request_id: 'key' });
+  assert.equal(receipt.receipt_storage, 'memory');
+  assert.equal(sent, 1);
+});
+
+test('a call id reused in another step keeps both results and original arguments', async () => {
+  const log = [...events.slice(0, 5),
+    event(5, 'tool/call', { ...events[3].data, step: 2, name: 'read', arguments: '{}' }),
+    event(6, 'tool/result', { ...result(6, 1, 'ok').data, step: 2 }),
+    event(7, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+  ];
+  const resultView = await persisted(log).getResult('s');
+  assert.deepEqual(resultView.tool_calls.map(c => [c.name, c.isError]), [['edit', true], ['read', false]]);
+  assert.equal(historyPage(log, 100, 100, {}, 'trace').messages.filter(m => m.role === 'tool_result').length, 2);
+});
+
+test('unknown MCP keys fail before write dispatch, including a misspelled retry key', async t => {
+  let writes = 0;
+  const server = createMcpServer({ sendMessage: async () => { writes++; } });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'strict', version: '1' });
+  await server.connect(b);
+  await client.connect(a);
+  t.after(async () => { await client.close(); await server.close(); });
+  const result = await client.callTool({ name: 'dsh_send_message', arguments: { session_id: 's', message: 'hello', requset_id: 'x' } });
+  assert.equal(result.isError, true);
+  assert.equal(writes, 0);
 });

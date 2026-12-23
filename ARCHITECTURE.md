@@ -84,7 +84,8 @@ nothing.
 
 1.3.0 deleted the wait plane (`waits.ts`, `session-delta.ts`, the `WaitHost`
 seam and the per-session poll cursors): the caller polls `dsh_get_task_status`
-itself, and `next.recommendation` says whether to wait, approve, answer or stop.
+itself. `next.recommendation` can advise waiting, reviewing, answering,
+approving, sending input or reading a completed result.
 
 Splitting rule this tree follows: **a module owns one plane**. The relay is its
 own module because both golden-E2E defect classes landed in the seam where its
@@ -154,15 +155,24 @@ blocking verb and no bridge-side loop since 1.3.0: the caller polls
 the verdict — **a parked ask always wins** (see §3). An active, armed goal
 reports `wait` even when the last turn has finished and the inbox is empty.
 
-The default status path reads the last todo snapshot without folding shell
-commands. The `requests`, `session` and `trace` views add bounded history.
-Only `source.kind=user` contributes user text. Assistant text excludes
-reasoning blocks. Trace also exposes tool calls and results, deduplicating
-compaction copies by turn, step and call id before applying exclusive cursors.
-Pages default to descending seq. An `after_seq` query advances in ascending
-order. Text is limited per row and in aggregate to max(32,000, max_chars)
-characters of source text per page. Per-row truncation markers and wire
-metadata are additional. Status always describes the live snapshot.
+The default status path reads the last todo snapshot and reports the age
+of the last event. For an open turn, `activity` pairs outstanding tools by
+turn, step and call id. The elapsed time does not establish a stall. An
+open turn takes precedence over a previous success. Unanswered requests
+known only to the log, an idle queue, a disarmed goal or a non-success
+outcome can require `review`. Polling does not change approval ownership or
+workspace reservations. Dispatch rechecks live occupants before taking a lock.
+
+The `requests`, `session`, `trace` and `events` projections share exclusive
+sequence cursors. Each page accounts for omitted events by reason. Filters
+after its last returned row are charged to the following page if more rows
+exist. The event view indexes every retained sequence, including repeated
+tool results. Injected content and lifecycle events carry metadata only.
+Only user-authored messages and public assistant text enter dialogue views.
+Tool arguments and results appear in trace and events. Text is capped per
+row and at max(32,000, max_chars) UTF-16 units per page. Row offsets allow
+exact continuation without adding markers to the text. `after_seq=-1`
+includes sequence zero in forward walks. A direct `seq` lookup uses events.
 
 `get_result(turn=N)` slices the native span before deriving its status and
 evidence. The structured provenance identifies the selected turn and omits
@@ -238,8 +248,10 @@ async decideApproval(request, next) {
 Workspace concurrency (`workspace-guard`: the lock, the per-workspace
 operation queue that serializes bridge dispatches, and the mutation ledger),
 the workspace registry lookup used by every entry point, and the request-id
-maps plus in-flight request coalescing (`goal-requests.json` is the only
-persisted bridge state). Stopping a session clears its goal, fails its parked
+maps plus in-flight request coalescing. Both request stores save payload
+digests. The v1 JSON fingerprints are normalized in memory on load and
+rewritten at the next successful save. A keyed operation reports the storage
+of its receipt. A failed save leaves the operation accepted in memory. Stopping a session clears its goal, fails its parked
 relays closed, then cancels and awaits quiescence (`whenIdle` covers
 idle-status maintenance) — it never deletes files, worktrees, or artifacts:
 logs and filename patterns cannot prove ownership, so temp cleanup stays
@@ -279,16 +291,15 @@ than a quadratic search through the goal's tool history.
 | State | Owner | Lifetime | Persisted |
 | --- | --- | --- | --- |
 | managed session ids | `bridge` | process | no |
-| goal request ids | `bridge.goalRequests` + `goal-requests.json` | process + disk | yes |
-| message request ids | `bridge` | process | no |
+| goal request ids | `bridge.goalRequests` + `goal-requests.json` | 256 rows | when saved |
+| message request ids | `bridge.messageReceipts` + `message-receipts.json` | 256 rows, disk also capped at 64 KiB | when saved |
 | in-flight request reservations | `RequestFlights` (per verb plane) | process, per in-flight call | no |
 | read-only goal classification (session → goal ID) | `bridge.readOnlySessions` | process, exact goal generation | no |
 | parked approvals / questions / batches | `ask-relay` | until answered, aborted, or disposed | no |
-| workspace lock + mutation ledger | `workspace-guard` | until terminal / capped | no |
+| workspace lock + mutation ledger | `workspace-guard` | until released or reclaimed / capped | no |
 | session truth (events, headers, titles) | **the host** | the host's | host JSONL |
 
-Nothing else is written to disk; the log file under `DSH_HOME` is the second
-deliberate write.
+Bridge logs also live under `DSH_HOME`.
 
 ## Host seams and what happens without them
 
@@ -321,10 +332,13 @@ selection is read when needed rather than captured once during composition.
 ## Error vocabulary (stable codes on the wire)
 
 Owned by `errors.ts` — one class, no imports — and raised by every plane.
-Session/input: `SESSION_NOT_FOUND`, `SESSION_NOT_LIVE`, `SESSION_REQUIRED`,
+Session/input: `SESSION_READ_FAILED`, `SESSION_PARTIAL`, `EVENT_NOT_FOUND`,
+`TURN_NOT_FOUND`, `TURN_INCOMPLETE`, `INVALID_ARGUMENT`, `SESSION_NOT_FOUND`, `SESSION_NOT_LIVE`, `SESSION_REQUIRED`,
 `SESSION_CREATE_FAILED`, `EMPTY_MESSAGE`, `NO_RESULT_YET`,
 `WORKSPACE_NOT_FOUND`, `WORKSPACE_REGISTRY_UNAVAILABLE`, `WORKSPACE_MISMATCH`,
-`REQUEST_ID_CONFLICT`, `REQUEST_ID_STALE`,
+`WORKSPACE_AMBIGUOUS`, `WORKSPACE_NOT_ALLOWED`, `TOOL_RESULT_MISSING`,
+`TOOLS_UNAVAILABLE`, `TOOL_EXECUTION_FAILED`, `IDEMPOTENCY_CONFLICT`,
+`REQUEST_NOT_FOUND`, `REQUEST_ID_CONFLICT`, `REQUEST_ID_STALE`,
 `INTERNAL` (anything unexpected; adds a stack when
 `DSH_DOT_MCP_DEBUG=1`).
 

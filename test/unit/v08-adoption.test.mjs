@@ -94,6 +94,8 @@ test('v0.8 P0-02: receipts persist across restart; conflict and not-found are ex
     const view = await bridge.createSession('ws-1', 'receipts');
     const first = await bridge.sendMessage(view.session_id, 'hello', 'rid-1', 'queue');
     assert.equal(first.accepted, true);
+    assert.equal(first.receipt_storage, 'disk');
+    assert.doesNotMatch(await readFile(join(home, 'message-receipts.json'), 'utf8'), /hello/);
     const receipt = bridge.messageStatus(view.session_id, 'rid-1');
     assert.equal(receipt.state, 'accepted');
     assert.equal(receipt.mode, 'queue');

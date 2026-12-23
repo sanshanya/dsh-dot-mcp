@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.5.1 — 2026-12-23
+
+- Kept the 13 core and 15 full tool names. Their definitions use 8,343 and
+  9,362 characters. Unknown parameters and unused goal options now fail.
+- Added event indexing, filter counts, page limit reasons and resumable
+  text chunks. Use row offsets for long text and page cursors for more events.
+  Status reports time since the last event and outstanding tool calls.
+- Kept status reads observational. Idle queues, log-only asks, failed turns
+  and paused goals can now request review. Open turns no longer inherit a
+  prior completion. Reused call ids are paired within their original steps.
+- Fixed pagination at 100 sessions and reported missing filter metadata,
+  unavailable presets, partial setup, missing native results, read failures
+  and result projection errors. Payload size checks include final markers.
+- Stored message and goal fingerprints as SHA-256 digests. Load legacy
+  records without dispatching again and upgrade on the next successful
+  save. Keyed calls report whether a receipt survives a restart.
+
 ## 1.5.0 — 2026-12-23
 
 - Kept the 13 core tool names and reduced their combined definitions from

@@ -68,7 +68,8 @@ export function iso(ms: number): string {
 /** Bounded text for the wire; the marker is part of the contract drivers see. */
 export function truncate(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
-  return text.slice(0, maxChars) + '…[truncated]';
+  const end = text.charCodeAt(maxChars - 1);
+  return text.slice(0, end >= 0xd800 && end <= 0xdbff ? maxChars - 1 : maxChars) + '…[truncated]';
 }
 
 /**

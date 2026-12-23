@@ -43,15 +43,17 @@ export class RequestIdStore {
   }
 
   /** Persist the full current map; best-effort — dedup still works in-process. */
-  save(entries: [string, RequestRecord][]): void {
-    if (this.file === undefined) return;
+  save(entries: [string, RequestRecord][]): boolean {
+    if (this.file === undefined) return false;
     try {
       mkdirSync(dirname(this.file), { recursive: true });
       const tmp = `${this.file}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ version: 1, records: entries }), { mode: 0o600 });
+      writeFileSync(tmp, JSON.stringify({ version: 2, records: entries }), { mode: 0o600 });
       renameSync(tmp, this.file);
+      return true;
     } catch (error) {
       this.warn(`could not persist request_id state: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
     }
   }
 }

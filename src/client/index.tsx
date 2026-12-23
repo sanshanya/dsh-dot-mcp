@@ -51,7 +51,7 @@ interface BridgeStatus {
     bridge: { name: string; version: string; started_at: string };
     dsh: { version: string };
     runtime: { pid: number; uptimeMs: number };
-    sessions: { live: number; persisted: number; active: number };
+    sessions: { live: number; persisted: number | null; active: number };
   };
 }
 
@@ -223,7 +223,7 @@ function StatusCard({ t, form, endpoint, statusUrl, onChanged }: {
           <div style={{ display: 'flex', gap: 18, margin: '12px 0 4px' }}>
             <div style={statCell}><span style={statNum}>{health.sessions.live}</span><span style={statName}>{t('liveSessions')}</span></div>
             <div style={statCell}><span style={statNum}>{health.sessions.active}</span><span style={statName}>{t('runningTasks')}</span></div>
-            <div style={statCell}><span style={statNum}>{health.sessions.persisted}</span><span style={statName}>{t('persistedSessions')}</span></div>
+            <div style={statCell}><span style={statNum}>{health.sessions.persisted ?? '—'}</span><span style={statName}>{t('persistedSessions')}</span></div>
             <div style={statCell}><span style={statNum}>{fmtUptime(health.runtime.uptimeMs)}</span><span style={statName}>{t('uptime')}</span></div>
           </div>
           <div style={{ ...mono, marginTop: 8 }}>

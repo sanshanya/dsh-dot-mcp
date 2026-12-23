@@ -66,7 +66,7 @@ test('summarizeMessages bounds and orders', () => {
 
 test('summarizeMessages truncates per budget', () => {
   const rows = summarizeMessages(turn1, 10, 3);
-  assert.ok(rows.some((row) => row.text.includes('…[truncated]')));
+  assert.ok(rows.every(row => row.truncated && row.text.length === 3 && row.next_offset === 3));
 });
 
 test('lastTurnSpan reports an OPEN turn over the last ended turn', () => {
