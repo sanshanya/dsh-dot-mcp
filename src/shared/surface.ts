@@ -14,7 +14,6 @@
 export type Surface = 'core' | 'full';
 
 /** Every selectable surface, cheapest first. */
-export const SURFACES: readonly Surface[] = ['core', 'full'];
 
 /**
  * The default. `core` carries one door per intent; `full` adds the alias and

@@ -63,16 +63,6 @@ function extractFilePath(args: Record<string, unknown>): string | undefined {
 }
 
 
-function tokenize(text: string): string[] {
-  const tokens: string[] = [];
-  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(text)) !== null) {
-    tokens.push(match[1] ?? match[2] ?? match[3] ?? '');
-  }
-  return tokens.filter((token) => token !== '');
-}
-
 export function parseArgsJson(raw: string): Record<string, unknown> | undefined {
   try {
     const value = JSON.parse(raw) as unknown;
@@ -96,35 +86,6 @@ export function extractCommand(args: Record<string, unknown>): string | undefine
     if (joined.trim() !== '') return joined;
   }
   return undefined;
-}
-
-
-
-const WORKTREE_VALUE_OPTS = new Set(['-b', '-B', '--reason', '--track']);
-
-export function parseWorktreeAddPath(command: string): string | undefined {
-  const match = command.match(/\bgit\s+worktree\s+add\b([\s\S]*)/i);
-  if (match === null) return undefined;
-  const tokens = tokenize(match[1] ?? '');
-  const positional: string[] = [];
-  for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i] ?? '';
-    if (token.startsWith('-')) {
-      const opt = token.split('=')[0] ?? token;
-      if (WORKTREE_VALUE_OPTS.has(opt) && !token.includes('=')) i += 1;
-      continue;
-    }
-    positional.push(token);
-  }
-  return positional[0];
-}
-
-export function parseMkdirPaths(command: string): string[] {
-  if (!/\bmkdir\b/i.test(command)) return [];
-  const match = command.match(/\bmkdir\b([\s\S]*)/i);
-  if (match === null) return [];
-  const tokens = tokenize(match[1] ?? '');
-  return tokens.filter((token) => !token.startsWith('-'));
 }
 
 function resultTextOf(data: Record<string, unknown>): string {

@@ -33,8 +33,8 @@ MCP clients ────── 17 core / 24 full ──▶ mcp.ts        the ser
         │              │        session-delta.ts        result-remote.ts         │
         │              │        (209) since_seq slices  (220) per-domain remote   │
         │              │                  ▲             proof: git/npm/ gh       │
-        ▼              ▼        temp-resources.ts (132) fail-closed: deletes only  │
-   waits.ts (173)       │        trusted registrations (discovery disabled)        │
+        ▼              ▼                                                           │
+   waits.ts (173)       │                                                          │
    both long-poll       │                  │                   │                    │
    loops + cursors      ▼                  ▼                   ▼                    ▼
    ────────────────────────────────────────────────────────────────────────────────────
@@ -73,7 +73,6 @@ copy).
 | `result-remote.ts` | per-domain remote proof — one scanner each for git pushes, npm publishes and gh releases, with config-change/pending invalidation binding URL, registry, directory and tag to the evidence | `command-classify`, `session-facts`, `paths` |
 | `result-scope.ts` | pure durable create-ID boundaries shared by the facade's evidence IDs and the schema; no goal means latest-turn scope | `goal-native`, `session-facts` (types) |
 | `credentials.ts` | which provider credentials are configured, where, and their plaintext values (no redaction posture) | — |
-| `temp-resources.ts` | fail-closed cleanup seam: deletion accepts only trusted host registrations (ownership + temporary intent); session-log discovery is disabled because logs cannot prove either | `paths`, `session-facts` (types) |
 | `workspace-guard.ts` | the single-mutable-session lock, the per-workspace operation queue, and the observed-mutation ledger | `paths` |
 | `status.ts` | the status vocabulary and its derivation from a state snapshot | — |
 | `http.ts` | the stateless MCP HTTP transport, DNS-rebinding/Origin guards, `GET`/`DELETE` → 405 | `config`, `log` |
@@ -283,8 +282,9 @@ deliberate write.
 
 ## Host seams and what happens without them
 
-The current compatibility baseline is **DSH 0.3.0-rc.2**, upgraded from
-**0.2.2-rc.1**, with **cordis 4.2.1** and **schemastery 3.20.1**. Compatibility
+The current tested baseline is **DSH 0.3.0-rc.4**, upgraded from **0.3.0-rc.2**
+(0.3.0-rc.2 stays the `engines.dsh` floor — the running host), with **cordis
+4.2.1** and **schemastery 3.20.1**. Compatibility
 is declared once in `engines.dsh` (`^0.3.0-rc.2`); DSH ignores `@deepseek-ai/dsh-*`
 peers when that field is present. Host seams since 0.3: `ctx.sessions` comes from
 `dsh-session-store`, which injects `ctx.sessionData`; the new native-tool door
@@ -357,7 +357,7 @@ not additional evidence for the new baseline.
 | Tier | Command | Proves | Last measured |
 | --- | --- | --- | --- |
 | Unit | `npm test` | 294 tests over synthetic contexts and isolated host-service fixtures | 294/294 |
-| Release | `npm run test:release` | packs this tree, installs the tarball + official `dsh@0.3.0-rc.2` into a throwaway dir, asserts one compiled artifact per source module (no `lib/` ghosts), runs the two real-boundary lanes there | 2/2, 68 files |
+| Release | `npm run test:release` | packs this tree, installs the tarball + official `dsh@0.3.0-rc.4` into a throwaway dir, asserts one compiled artifact per source module (no `lib/` ghosts), runs the two real-boundary lanes there | 2/2, 68 files |
 | Live | `BRIDGE_DSH_DIR=… npm run test:live` | boots a real harness checkout in a throwaway profile on a probed free port (never the shipped 3456) and asserts the served vocabulary | 1/1, 17 tools |
 | Golden | `npm run test:golden` | drives a RUNNING instance over MCP: real model turns, both relays, the goal lifecycle, the fail-closed edges — and fails if any frozen tool was never invoked | 87 pass · 0 fail · 0 skip (22/22 happy); 70 · 0 · 1 with `autoApproveEscalations` on |
 

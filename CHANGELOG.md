@@ -1,5 +1,64 @@
 # Changelog
 
+## 1.1.0 — 2026-12-23
+
+A full-dependency refresh, per-tool permission hints, and a pass that deletes what
+nobody calls and folds the 24-door declaration boilerplate into one helper.
+
+### Updated — everything that has a newer release
+- `@deepseek-ai/dsh-*` dev baseline `0.3.0-rc.2` → **`0.3.0-rc.4`** (npm latest);
+  `engines.dsh` stays `^0.3.0-rc.2` because the running host is rc.2. The floor
+  may be older than the tested baseline but never newer — the manifest test now
+  parses both versions and asserts one 0.3.0 line, floor ≤ baseline.
+- TypeScript `5.9` → **`7.1.2`**; `@modelcontextprotocol/sdk` `1.30` → **`1.32.3`**;
+  `zod` `4.4` → **`4.6.7`**; `@types/node` → `24.19.5`; schemastery `~3.20.0` →
+  `~3.20.1`; esbuild `0.28.2`.
+- `tsc --noEmit` clean on TS 7 and rc.4 with no source change; the release lane
+  boots rc.4: `PACKED_RELEASE_OK dsh-dot-mcp@1.1.0: 73 files; DSH 0.3.0-rc.4`.
+
+### Added — MCP tool annotations (all 24 doors)
+- Clients now get the hints they use to decide whether a call needs a human.
+  Only flags that DIFFER from the MCP spec defaults are sent
+  (defaults: readOnly=false, destructive=true, idempotent=false, openWorld=true):
+  - 11 readers (`dsh_health`, the lists, the result/status reads, `dsh_tools`,
+    the two waits, `dsh_credential_status`) → `readOnlyHint: true`,
+    `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
+  - 9 additive writes (`dsh_send_message`, the session/goal starters, goal
+    updates, answers) → `destructiveHint: false` only.
+  - 2 idempotent stops (`dsh_cancel_task`, `dsh_stop_goal`) → `idempotentHint: true`.
+  - `dsh_approve` and `dsh_tool_call` → no annotations object: all defaults
+    already say "destructive, open world, not idempotent".
+- Hints, never permissions: the host's own approval service is still the gate.
+- A contract test pins the per-tool classification through the real server.
+- Budget re-frozen: core `11,966` → `13,074`, full `15,983` → `17,563` chars.
+  The added `~1.1 kB` is machine-readable metadata (the 24-tool annotations
+  object is ~2.5 kB when every flag is spelled out); model-facing prose is
+  unchanged at `4,265` chars. The 0.8.0 shrink claim goes 35% → 30% (33.7%).
+
+### Removed — code that nothing in the product calls
+- **`src/temp-resources.ts`** (132 lines) and its two test files (492 lines):
+  a fail-closed cleanup seam added in the initial commit that no tool, no bridge
+  verb and no other module ever imported. No shipped capability lost.
+- **`SURFACES`**, **`parseWorktreeAddPath`**, **`parseMkdirPaths`** and their
+  private helpers (`tokenize`, `WORKTREE_VALUE_OPTS`): exports with zero
+  references anywhere in `src/`, `test/` or `scripts/` (−39 lines in
+  `session-facts.ts`).
+- Dead architecture-diagram entries for the removed module.
+
+### Changed — smaller surface, same wire
+- **`src/tools.ts` 501 → 342 lines (−32%)**: the 24 `server.registerTool(…)`
+  blocks (plus 7 `if (on(...))` wrappers) became 24 one-line `door(...)` calls
+  into ONE generic registrator that owns the surface gate, the annotations and
+  the error envelope. Handler `args` types are now inferred from the zod schema
+  — the hand-written `args: { limit?: number; … }` literal on every row is gone.
+  The regenerated tool definitions were diffed against a pre-refactor snapshot
+  of all 24: title, description, schema and annotations are byte-identical.
+- Measure: `src` 7,848 → **7,517** lines (−4.2%); `test` + `scripts` unchanged
+  except the dead-module tests (7,346 → 6,900, −6.1%). Total repo code
+  16,510 → **15,733** (−4.7%).
+- Unit tests 334 → **317** (17 lost with the dead module's test files, +1 new
+  annotation-contract test).
+
 ## 1.0.0 — 2026-12-23
 
 The leap from DSH 0.2.1 to **0.3.0-rc.2**, in one release: new host architecture,

@@ -31,10 +31,12 @@ dsh plugin --profile web add /path/to/this/tree
 
 The profile pins `dsh-dot-mcp` as a `link:` dependency, so rebuilding this tree
 refreshes it; the host must recompose (reload/restart) to load new code. This
-tree is **v1.0.0** targeting DSH **0.3.0-rc.2**, with **cordis 4.2.1** and
-**schemastery 3.20.1**. Compatibility is declared once, in `engines.dsh`
-(`^0.3.0-rc.2`); the host ignores `@deepseek-ai/dsh-*` peers when that field is
-present, and npm cannot resolve prerelease peer ranges anyway.
+tree is **v1.1.0**, tested on DSH **0.3.0-rc.4** (the npm latest) with
+**cordis 4.2.1** and **schemastery 3.20.1**. Compatibility is declared once, in
+`engines.dsh` (`^0.3.0-rc.2`) — the floor stays at the host we were running when
+the contract was written; the tested baseline may be newer, never older. The
+host ignores `@deepseek-ai/dsh-*` peers when that field is present, and npm
+cannot resolve prerelease peer ranges anyway.
 
 Since 0.3 the host builds sessions through `ctx.sessionData` and
 `ctx.sessionStore`, and agents through `ctx.agents`; the bridge uses those
@@ -47,8 +49,14 @@ from the settings panel):
 
 | Surface | Tools | `tools/list` | For |
 | --- | --- | --- | --- |
-| `core` (default) | **17** | 11,966 chars · ≈3.3k tokens | one door per intent |
-| `full` | **24** | 15,983 chars · ≈4.4k tokens | + goal aliases, long-form inspector, receipt lookup, plaintext credentials |
+| `core` (default) | **17** | 13,074 chars · ≈3.6k tokens | one door per intent |
+| `full` | **24** | 17,563 chars · ≈4.9k tokens | + goal aliases, long-form inspector, receipt lookup, plaintext credentials |
+
+Every door carries MCP **annotations**: the 11 readers say `readOnlyHint: true`
+(safe to auto-approve), additive writes say `destructiveHint: false`, the two
+idempotent stops say `idempotentHint: true`, and the two decisive doors
+(`dsh_approve`, `dsh_tool_call`) stay all-default. Only flags that differ from
+the spec defaults are sent, so the hints cost ~1.1 kB not ~2.5 kB.
 
 The surface is a **permission** surface, not a display filter: a name outside it
 is not registered, so calling it returns `-32602 not found`. `dsh_health` reports
@@ -118,13 +126,13 @@ stay file-only by design — changing a listener always needs a restart.
 
 ## Verification tiers
 
-Measured on the DSH 0.3.0-rc.2 baseline: 334 unit tests green, and the packed
+Measured on the DSH 0.3.0-rc.4 baseline: 317 unit tests green, and the packed
 release lane green against the real host (both integration lanes).
 
 | Tier | Command | What it proves |
 | --- | --- | --- |
-| Unit | `npm test` | 334 tests: synthetic contexts, isolated host-service fixtures |
-| Release | `npm run test:release` | packs this tree, installs the tarball + official `dsh@0.3.0-rc.2` into a throwaway dir, runs the CLI lane and the real-host lane |
+| Unit | `npm test` | 317 tests: synthetic contexts, isolated host-service fixtures |
+| Release | `npm run test:release` | packs this tree, installs the tarball + official `dsh@0.3.0-rc.4` into a throwaway dir, runs the CLI lane and the real-host lane |
 | Live | `BRIDGE_DSH_DIR=... npm run test:live` | boots a real harness checkout and asserts the served `core` vocabulary |
 | Probe | `npm run probe -- --expect-sha <sha>` | read-only live check: prints the artifact identity first, asserts the running code is the build you published |
 | Golden | `npm run test:golden` | drives all 24 frozen doors over the real wire against a living **`full`-surface** test instance (0.9.x last measured: 87 pass · 0 fail; the 1.0.0 native-tool doors are covered by the unit and release lanes) |

@@ -174,7 +174,18 @@ test('package manifest pins ONE host baseline and derives engines.dsh from it', 
   const [baseline] = versions;
   assert.match(baseline, /^\d+\.\d+\.\d+-rc\.\d+$/, 'the tested host baseline is an exact prerelease');
 
-  assert.equal(manifest.engines?.dsh, `^${baseline}`, 'engines.dsh must start at the tested baseline');
+  // The tested baseline (devDependencies) may be NEWER than the declared floor
+  // (engines.dsh): the running host is still 0.3.0-rc.2 while the lane boots
+  // rc.4. The floor must never be above the tested baseline, and both must sit
+  // on the same 0.3.0 line — a floor spanning another minor is a contract claim
+  // nothing was tested for.
+  const range = String(manifest.engines?.dsh ?? '');
+  const parsed = /^\^(\d+)\.(\d+)\.(\d+)-rc\.(\d+)$/.exec(range);
+  assert.ok(parsed, 'engines.dsh is a caret range on a prerelease');
+  const base = /^(\d+)\.(\d+)\.(\d+)-rc\.(\d+)$/.exec(baseline);
+  assert.deepEqual(parsed.slice(1, 4), base.slice(1, 4), 'engines.dsh floor and the tested baseline are on one line');
+  assert.ok(Number(parsed[4]) <= Number(base[4]),
+    `engines.dsh floor rc.${parsed[4]} is above the tested baseline rc.${base[4]}`);
   // ^0.3.0-rc.2 accepts the rc, the release, and 0.3.x — but not 0.4.0 or the
   // previous minor line: those are simply another host contract.
   assert.match(manifest.engines?.node ?? '', />=|\^|~|\d/, 'node engine declared');
