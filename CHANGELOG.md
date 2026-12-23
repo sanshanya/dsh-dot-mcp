@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.2.0 — 2026-12-23
+
+Tool-surface diet: 24 → **19** doors. Five of the seven `full`-only doors were
+second doors onto verbs `core` already owns; they are gone, not hidden behind a
+new alias.
+
+### Removed — the five repeated doors
+- `dsh_create_goal`, `dsh_revise_goal`, `dsh_pause_goal`, `dsh_resume_goal`:
+  exact aliases. `createGoal()` was literally `return this.startGoal(input)`;
+  revise/pause/resume were `dsh_update_goal action=revise|pause|resume`.
+- `dsh_get_session`: superseded by `dsh_get_task_status detail=session` — its
+  own description already told you to prefer that.
+- All five lived on the opt-in `full` surface only. `core` keeps its 17 doors
+  untouched; `full` is now 19 = 17 core + the two diagnostics
+  (`dsh_message_status`, `dsh_credential_status`).
+- `full` payload: 17,563 → **14,144** chars (≈4.9k → ≈3.9k tokens); the five
+  removed doors were 3,419 chars — 76% of the old full-only payload. `core`
+  stays 13,074.
+- `TOOL_REPLACEMENTS` drops to its one real entry (`dsh_message_status →
+  dsh_send_message`); no replacement rows for names that no longer exist.
+- **Breaking for a `surface: full` deployment calling an old alias**: now
+  `-32602 not found`. Use `dsh_start_goal` / `dsh_update_goal action=…` /
+  `dsh_get_task_status detail=session`.
+
+### Synced
+- Frozen wire 24 → 19 (core list unchanged); annotation contract: 10 readers
+  (was 11), 5 additive writes (was 9); surface budget fixture `full.tools` 19,
+  `maxTotal` 14,400; README/ARCHITECTURE counts and lists.
+- `scripts/golden-e2e.mjs` translated to the core doors (`detail=session`,
+  `dsh_update_goal action=revise|pause|resume`, `dsh_start_goal`).
+- Unit tests unchanged at 317.
+
 ## 1.1.0 — 2026-12-23
 
 A full-dependency refresh, per-tool permission hints, and a pass that deletes what

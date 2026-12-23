@@ -136,7 +136,10 @@ test('health reports the surface it was built for, with a name hash', async () =
   assert.match(core.surface.tools_sha256, /^[0-9a-f]{16}$/);
   assert.notEqual(core.surface.tools_sha256, full.surface.tools_sha256);
   // The migration map ships as data so a client can translate without guessing.
-  assert.equal(core.surface.replacements.dsh_get_session, 'dsh_get_task_status');
+  assert.equal(core.surface.replacements.dsh_message_status, 'dsh_send_message');
+  // 1.2.0 removed the five repeated doors outright: no replacement entry, no
+  // hidden alias — full is two diagnostics and nothing else.
+  assert.deepEqual(Object.keys(core.surface.replacements), ['dsh_message_status']);
 });
 
 test('get_task_status advertises detail without changing the default projection', () => {
@@ -218,15 +221,14 @@ test('tool annotations: read-only is claimed only by readers, and only as hints'
 
   // A reader changes nothing: safe to auto-approve, fixed answer, closed world.
   assert.deepEqual(withFlag((a) => a.readOnlyHint === true), [
-    'dsh_credential_status', 'dsh_get_result', 'dsh_get_session', 'dsh_get_task_status', 'dsh_health',
+    'dsh_credential_status', 'dsh_get_result', 'dsh_get_task_status', 'dsh_health',
     'dsh_list_sessions', 'dsh_list_workspaces', 'dsh_message_status', 'dsh_tools',
     'dsh_wait_goal', 'dsh_wait_until_action_required',
   ]);
   // Additive writes never delete (destructiveHint=false); they are otherwise
   // left at the spec defaults (open world, not idempotent).
   assert.deepEqual(withFlag((a) => a.destructiveHint === false && a.readOnlyHint !== true), [
-    'dsh_answer_question', 'dsh_create_goal', 'dsh_create_session', 'dsh_pause_goal', 'dsh_resume_goal',
-    'dsh_revise_goal', 'dsh_send_message', 'dsh_start_goal', 'dsh_update_goal',
+    'dsh_answer_question', 'dsh_create_session', 'dsh_send_message', 'dsh_start_goal', 'dsh_update_goal',
   ]);
   // Idempotent stops.
   assert.deepEqual(withFlag((a) => a.idempotentHint === true && a.readOnlyHint !== true), ['dsh_cancel_task', 'dsh_stop_goal']);
@@ -239,5 +241,5 @@ test('tool annotations: read-only is claimed only by readers, and only as hints'
   }
   // Annotations are sent on the real wire, not only kept server-side.
   const listed = Object.values(tools).map((t) => t.annotations).filter(Boolean);
-  assert.ok(listed.length >= 20, 'most doors carry at least one non-default hint');
+  assert.equal(listed.length, Object.keys(tools).length - 2, 'all but the two decisive doors carry a non-default hint');
 });

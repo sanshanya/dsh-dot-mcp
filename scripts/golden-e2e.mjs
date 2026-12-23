@@ -245,15 +245,15 @@ check('unknown receipt is a hard REQUEST_NOT_FOUND, not a soft empty',
   missingReceipt.failure?.error?.code ?? JSON.stringify(missingReceipt).slice(0, 80));
 mark('dsh_message_status');
 
-const view = await call('dsh_get_session', { session_id: sessionId, max_items: 1, max_chars: 100 });
-check('dsh_get_session reports identity and workspace',
+const view = await call('dsh_get_task_status', { session_id: sessionId, detail: 'session', max_items: 1, max_chars: 100 });
+check('dsh_get_task_status detail=session reports identity and workspace',
   view.session_id === sessionId && String(view.workspace ?? '').endsWith(WORKSPACE_SUFFIX) && typeof view.created_at === 'string',
   `${view.title ?? '(untitled)'} · ${view.status}`);
-check('dsh_get_session honours max_items (bounded history)', Array.isArray(view.messages) && view.messages.length <= 1,
+check('dsh_get_task_status detail=session honours max_items (bounded history)', Array.isArray(view.messages) && view.messages.length <= 1,
   `${view.messages?.length ?? 'no'} rows`);
-check('dsh_get_session honours max_chars', (view.messages ?? []).every((row) => typeof row.text !== 'string' || row.text.length <= 113),
+check('dsh_get_task_status detail=session honours max_chars', (view.messages ?? []).every((row) => typeof row.text !== 'string' || row.text.length <= 113),
   (view.messages ?? []).map((row) => String(row.text ?? '').length).join(', ') || 'no rows');
-mark('dsh_get_session');
+mark('dsh_get_task_status detail=session');
 
 let round = await settle(sessionId);
 if (round.state === 'waiting_for_user') {
@@ -619,19 +619,19 @@ const goalA = `GOLDEN-GOAL-A ${RUN}: keep this goal active — write one line to
 const goalB = `GOLDEN-GOAL-B ${RUN}: the objective was revised.`;
 const goalC = `GOLDEN-GOAL-C ${RUN}: revised again through dsh_update_goal.`;
 
-const goalPort = await call('dsh_create_goal', { workspace: workspace.id, goal: goalA, max_goal_rounds: 8 });
+const goalPort = await call('dsh_start_goal', { workspace: workspace.id, goal: goalA, max_goal_rounds: 8 });
 const goalSession = goalPort.session_id;
-check('dsh_create_goal creates a native goal on a session of its own',
+check('dsh_start_goal creates a native goal on a session of its own',
   typeof goalSession === 'string' && goalPort.goal?.phase === 'active' && goalPort.goal?.objective === goalA,
   `${goalPort.goal?.phase} rev ${goalPort.goal?.revision}`);
-check('dsh_create_goal relays the round budget', goalPort.goal?.max_goal_rounds === 8, String(goalPort.goal?.max_goal_rounds));
+check('dsh_start_goal relays the round budget', goalPort.goal?.max_goal_rounds === 8, String(goalPort.goal?.max_goal_rounds));
 check('an armed goal keeps the driver in the loop',
   goalPort.continuation_required === true && goalPort.next_tool_call?.tool === 'dsh_wait_goal',
   `continuation_required=${goalPort.continuation_required}`);
-mark('dsh_create_goal');
+mark('dsh_start_goal');
 
-const reused = await call('dsh_create_goal', { workspace: workspace.id, goal: goalA, max_goal_rounds: 8 });
-check('dsh_create_goal reuses an identical active goal idempotently',
+const reused = await call('dsh_start_goal', { workspace: workspace.id, goal: goalA, max_goal_rounds: 8 });
+check('dsh_start_goal reuses an identical active goal idempotently',
   reused.session_id === goalSession && reused.existing_goal_reused === true && reused.goal?.revision === goalPort.goal?.revision,
   `same session ${reused.session_id === goalSession} · reused ${reused.existing_goal_reused}`);
 
@@ -647,12 +647,12 @@ check('a concurrent mutable goal on the same workspace is refused',
   locked.failure?.error?.code === 'WORKSPACE_LOCKED' && locked.failure?.error?.details?.status === 'waiting_for_workspace_lock',
   `${locked.failure?.error?.code ?? 'no error'} · ${locked.failure?.error?.details?.status ?? 'no details'}`);
 
-const paused = await call('dsh_pause_goal', { session_id: goalSession });
-check('dsh_pause_goal parks the durable phase and reports its checkpoint',
+const paused = await call('dsh_update_goal', { session_id: goalSession, action: 'pause' });
+check('dsh_update_goal action=pause parks the durable phase and reports its checkpoint',
   paused.paused === true && paused.goal?.phase === 'paused' && paused.goal?.activation === 'disarmed'
   && typeof paused.checkpoint_revision === 'number' && paused.checkpoint_revision === paused.goal?.revision,
   `phase ${paused.goal?.phase} · checkpoint rev ${paused.checkpoint_revision}`);
-mark('dsh_pause_goal');
+mark('dsh_update_goal action=pause');
 
 // Cursor semantics are checked on a quiesced goal so "no new events" is a fact,
 // not a race: the paused phase also proves the wait loop terminates.
@@ -687,19 +687,19 @@ check('dsh_wait_until_action_required honours since_seq too',
   actionCatchUp.progress_delta?.since_seq === 0 && (actionCatchUp.progress_delta?.new_events?.length ?? 0) > 0,
   `${actionCatchUp.progress_delta?.new_events?.length ?? 0} events from seq 0`);
 
-const resumed = await call('dsh_resume_goal', { session_id: goalSession });
-check('dsh_resume_goal re-arms the paused goal',
+const resumed = await call('dsh_update_goal', { session_id: goalSession, action: 'resume' });
+check('dsh_update_goal action=resume re-arms the paused goal',
   resumed.goal?.phase === 'active' && resumed.goal?.activation === 'armed'
   && resumed.goal?.revision > paused.goal?.revision && resumed.continuation_required === true,
   `phase ${resumed.goal?.phase} · rev ${paused.goal?.revision} → ${resumed.goal?.revision}`);
-mark('dsh_resume_goal');
+mark('dsh_update_goal action=resume');
 
-const revised = await call('dsh_revise_goal', { session_id: goalSession, goal: goalB, max_goal_rounds: 12 });
-check('dsh_revise_goal edits the objective and the round budget',
+const revised = await call('dsh_update_goal', { session_id: goalSession, action: 'revise', goal: goalB, max_goal_rounds: 12 });
+check('dsh_update_goal action=revise edits the objective and the round budget',
   revised.goal?.objective === goalB && revised.goal?.max_goal_rounds === 12 && revised.goal?.revision > resumed.goal?.revision,
   `rev ${resumed.goal?.revision} → ${revised.goal?.revision} · budget ${revised.goal?.max_goal_rounds}`);
-mark('dsh_revise_goal');
-const stale = await call('dsh_revise_goal', { session_id: goalSession, goal: `${goalB} again`, expected_revision: 1 });
+mark('dsh_update_goal action=revise');
+const stale = await call('dsh_update_goal', { session_id: goalSession, action: 'revise', goal: `${goalB} again`, expected_revision: 1 });
 check('a stale expected_revision is refused', stale.failure?.error?.code === 'REVISION_CONFLICT',
   stale.failure?.error?.code ?? 'no error');
 
@@ -722,7 +722,7 @@ mark('dsh_stop_goal');
 const stoppedAgain = await call('dsh_stop_goal', { session_id: goalSession });
 check('dsh_stop_goal is idempotent', stoppedAgain.stopped === true && stoppedAgain.already_stopped === true,
   `already_stopped=${stoppedAgain.already_stopped}`);
-const afterStop = await call('dsh_revise_goal', { session_id: goalSession, goal: `${goalC} post-stop` });
+const afterStop = await call('dsh_update_goal', { session_id: goalSession, action: 'revise', goal: `${goalC} post-stop` });
 check('a stopped goal is gone (native tombstone, not a live goal)', afterStop.failure?.error?.code === 'GOAL_NOT_FOUND',
   afterStop.failure?.error?.code ?? 'no error');
 const noGoalWait = await call('dsh_wait_goal', { session_id: goalSession, wait_seconds: 1 }, 45_000);
@@ -741,7 +741,7 @@ check('dsh_start_goal embeds the plan into the objective',
   && String(planGoal.goal?.objective ?? '').includes(`GOLDEN-GOAL-PLAN ${RUN}`),
   JSON.stringify(String(planGoal.goal?.objective ?? '').slice(0, 80)));
 check('the workspace lock is reusable after a stop', planGoal.goal?.phase === 'active', String(planGoal.goal?.phase));
-await call('dsh_pause_goal', { session_id: planGoal.session_id });
+await call('dsh_update_goal', { session_id: planGoal.session_id, action: 'pause' });
 await call('dsh_stop_goal', { session_id: planGoal.session_id });
 
 // ── §7 fail-closed edges ────────────────────────────────────────────────────
@@ -750,8 +750,8 @@ section('fail-closed edges');
 const ghost = await call('dsh_get_task_status', { session_id: 'session-definitely-absent' });
 check('dsh_get_task_status on an unknown session fails closed', ghost.failure?.error?.code === 'SESSION_NOT_FOUND',
   ghost.failure?.error?.code ?? 'no error');
-const ghostView = await call('dsh_get_session', { session_id: 'session-definitely-absent' });
-check('dsh_get_session on an unknown session fails closed', ghostView.failure?.error?.code === 'SESSION_NOT_FOUND',
+const ghostView = await call('dsh_get_task_status', { session_id: 'session-definitely-absent', detail: 'session' });
+check('dsh_get_task_status detail=session on an unknown session fails closed', ghostView.failure?.error?.code === 'SESSION_NOT_FOUND',
   ghostView.failure?.error?.code ?? 'no error');
 const ghostApproval = await call('dsh_approve', { session_id: sessionId, approval_id: 'approval-absent', decision: 'approve' });
 check('unknown approval fails closed', ghostApproval.failure?.error?.code === 'APPROVAL_NOT_FOUND',

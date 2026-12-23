@@ -13,10 +13,10 @@ disagree, the code is right (the last section says what that cost once).
 ## Shape
 
 ```
-MCP clients ────── 17 core / 24 full ──▶ mcp.ts        the server object (24)
+MCP clients ────── 17 core / 19 full ──▶ mcp.ts        the server object (19)
                                           │
                                           ▼
-                                       tools.ts       the 24 declarations + zod (590)
+                                       tools.ts       the 19 declarations + zod
                                           │  safe() from mcp-result.ts (47)
                                           ▼
                                      bridge.ts        the facade the tools map onto:
@@ -60,7 +60,7 @@ copy).
 
 | Module | Owns | Depends on |
 | --- | --- | --- |
-| `tools.ts` | the 24 tool declarations, their zod schemas, and the one Bridge verb each maps onto. One table split by surface (`core` 17 / `full` 24), no state: the wire contract's source side | `bridge`, `mcp-result`, `shared/surface` |
+| `tools.ts` | the 19 tool declarations, their zod schemas, and the one Bridge verb each maps onto. One table split by surface (`core` 17 / `full` 19), no state: the wire contract's source side | `bridge`, `mcp-result`, `shared/surface` |
 | `mcp-result.ts` | the MCP result convention: one JSON text block per success, `{error:{code,message}}` + `isError` per failure | `errors` |
 | `mcp.ts` | the `McpServer` object ChatGPT connects to; no declarations, no handlers | `tools`, `version` |
 | `bridge.ts` | the facade: session lifecycle, status/result views, the native-goal verbs, the workspace boundary, request-id replay, and the four thin forwarders (two wait verbs to the wait plane, `dsh_approve`/`dsh_answer_question` to the relay) | everything below |
@@ -172,8 +172,8 @@ Every goal verb is a structural call into the host's `GoalService`
 (active/paused/blocked/complete), the revision CAS, the round budget and the
 armed/disarmed edge. The bridge adds exactly three things: the wire shape, the
 error vocabulary, and one ordering — **pause first accepts the native CAS and
-disarms, then cancels and awaits quiescence** (`doPause`, shared by `dsh_pause_goal` and
-`dsh_update_goal action=pause`). `dsh_start_goal`/`dsh_create_goal` reuse an
+disarms, then cancels and awaits quiescence** (`doPause`, reached through
+`dsh_update_goal action=pause`). `dsh_start_goal` reuses an
 identical active objective on the same workspace, replace a completed one, and
 refuse a foreign active goal (`GOAL_ALREADY_EXISTS`) or a workspace held by
 another live mutable session (`WORKSPACE_LOCKED`, `workspace_lock_override`
@@ -329,21 +329,24 @@ Approvals/questions: `APPROVAL_NOT_FOUND`, `APPROVAL_SESSION_MISMATCH`,
 Codes are asserted by name in the unit and real-boundary lanes; they are part
 of the wire contract, not prose.
 
-## Wire contract (frozen at 24 tools)
+## Wire contract (frozen at 19 tools)
 
-Sessions (5): `create_session, list_sessions, get_session, send_message,
-cancel_task`. Goals (7): `create_goal, revise_goal, pause_goal, resume_goal,
-stop_goal, start_goal, update_goal`. Waits (2): `wait_goal,
-wait_until_action_required`. Read projections (2): `get_task_status,
-get_result`. Answers (2): `approve, answer_question`. Meta (3): `health,
-list_workspaces, credential_status`.
+Sessions (4): `create_session, list_sessions, send_message, cancel_task`.
+Goals (4): `start_goal, update_goal, stop_goal, wait_goal`. Waits (1):
+`wait_until_action_required`. Read projections (3): `get_task_status,
+get_result, message_status`. Answers (2): `approve, answer_question`. Native
+tools (2): `tools, tool_call`. Meta (3): `health, list_workspaces,
+credential_status`.
 
+1.2.0 deleted the five repeated doors (four goal aliases + `get_session`) and
+moved the rest verbatim, so the wire is 19 names: 17 on `core` (the default)
+plus two `full`-only diagnostics (`message_status`, `credential_status`).
 Renaming any of them breaks the deployed ChatGPT actions config. The literal
 list lives in exactly one place — `test/integration/frozen-wire.mjs` — and both
 real-boundary lanes assert set-equality against it (never against `src/`, which
-could drift with the code under test). These 24 are the whole wire; a deployment
-serves 17 of them on `core` (the default) or all 24 on `full`, and an action
-config naming anything outside the served set fails at call time with `not found`.
+could drift with the code under test). A deployment serves 17 on `core` or all
+19 on `full`; an action config naming anything outside the served set fails at
+call time with `not found`.
 
 ## Verification
 

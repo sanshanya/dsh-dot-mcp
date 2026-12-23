@@ -122,17 +122,6 @@ export function registerBridgeTools(server: McpServer, bridge: Bridge, surface: 
       };
     });
 
-  door('dsh_get_session', 'Inspect one DSH session', READ,
-    'Full session view: status, workspace, title, agent state, pending work and recent ' +
-    'messages (bounded). Prefer dsh_get_task_status with detail=session.',
-    z.object({
-      session_id: z.string().min(1),
-      max_items: z.number().int().min(1).max(200).optional().describe('Max message rows'),
-      max_chars: z.number().int().min(100).max(100000).optional().describe('Max chars per message'),
-    }),
-    async (args) =>
-      bridge.getSession(args.session_id, args.max_items, args.max_chars));
-
   door('dsh_send_message', 'Send a message to a DSH session', ADD,
     'Continue an EXISTING session: joins its durable log and agent loop. mode=queue (default) ' +
     'next turn, steer at a step boundary, interrupt aborts the active turn.',
@@ -215,44 +204,6 @@ export function registerBridgeTools(server: McpServer, bridge: Bridge, surface: 
     }),
     async (args) =>
       bridge.approve(args.session_id, args.approval_id, args.decision));
-
-  door('dsh_create_goal', 'Create a DSH goal', ADD,
-    'Create a native DSH goal. Same verb as dsh_start_goal, which is the core door.',
-    z.object({
-      workspace: z.string().min(1).describe('Workspace id, path or title'),
-      goal: z.string().min(1).max(20000).describe('The completion objective for DSH'),
-      request_id: z.string().min(1).max(200).optional().describe('Idempotency key'),
-      max_goal_rounds: z.number().int().min(1).optional().describe('Round budget (host default 256)'),
-      workspace_lock_override: z.boolean().optional()
-        .describe('Take over an existing mutable workspace lock'),
-    }),
-    async (args) => bridge.createGoal(args));
-
-  door('dsh_revise_goal', 'Revise a DSH goal', ADD,
-    'Substantive edit of an existing goal. Same verb as dsh_update_goal action=revise.',
-    z.object({
-      session_id: z.string().min(1),
-      goal: z.string().max(20000).optional().describe('Replacement objective'),
-      expected_revision: z.number().int().min(1).optional().describe('Optimistic lock on the goal revision'),
-      max_goal_rounds: z.number().int().min(1).optional().describe('Replacement round budget'),
-      request_id: z.string().min(1).max(200).optional(),
-    }),
-    async (args) => bridge.reviseGoal(args));
-
-  door('dsh_pause_goal', 'Pause a DSH goal', ADD,
-    'Park the native goal (durable, disarmed) and stop the in-flight turn. ' +
-    'Same verb as dsh_update_goal action=pause.',
-    z.object({ session_id: z.string().min(1) }),
-    async (args) => bridge.pauseGoal(args.session_id));
-
-  door('dsh_resume_goal', 'Resume a DSH goal', ADD,
-    'Re-arm a paused or blocked goal. Same verb as dsh_update_goal action=resume.',
-    z.object({
-      session_id: z.string().min(1),
-      expected_revision: z.number().int().min(1).optional().describe('Optimistic lock on the goal revision'),
-      request_id: z.string().min(1).max(200).optional(),
-    }),
-    async (args) => bridge.resumeGoal(args.session_id, args.request_id, args.expected_revision));
 
   door('dsh_wait_until_action_required', 'Long wait on a session', READ,
     'Long wait (default 120s, max 300s) returning as soon as the session leaves running/queued — ' +

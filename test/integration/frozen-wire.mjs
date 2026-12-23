@@ -23,19 +23,14 @@ export const FROZEN_TOOL_NAMES = [
   'dsh_answer_question',
   'dsh_approve',
   'dsh_cancel_task',
-  'dsh_create_goal',
   'dsh_create_session',
   'dsh_credential_status',
   'dsh_get_result',
-  'dsh_get_session',
   'dsh_get_task_status',
   'dsh_health',
   'dsh_list_sessions',
   'dsh_list_workspaces',
   'dsh_message_status',
-  'dsh_pause_goal',
-  'dsh_resume_goal',
-  'dsh_revise_goal',
   'dsh_send_message',
   'dsh_start_goal',
   'dsh_stop_goal',
@@ -77,13 +72,8 @@ export const CORE_TOOL_NAMES = [
  * inspector, the delivery receipt, and the plaintext credential dump.
  */
 export const FULL_ONLY_TOOL_NAMES = [
-  'dsh_create_goal',
   'dsh_credential_status',
-  'dsh_get_session',
   'dsh_message_status',
-  'dsh_pause_goal',
-  'dsh_resume_goal',
-  'dsh_revise_goal',
 ];
 
 /**
@@ -92,11 +82,6 @@ export const FULL_ONLY_TOOL_NAMES = [
  * `dsh_credential_status` is absent: reading secrets has no core equivalent.
  */
 export const TOOL_REPLACEMENTS = {
-  dsh_create_goal: 'dsh_start_goal',
-  dsh_revise_goal: 'dsh_update_goal',
-  dsh_pause_goal: 'dsh_update_goal',
-  dsh_resume_goal: 'dsh_update_goal',
-  dsh_get_session: 'dsh_get_task_status',
   dsh_message_status: 'dsh_send_message',
 };
 

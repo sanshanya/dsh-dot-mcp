@@ -596,20 +596,20 @@ function settle(agent) {
   agent.inbox.nextTurn = [];
 }
 
-test('MCP surface exposes every dsh_* door (24 in 1.0.0: 17 core + 7 full-only)', async () => {
+test('MCP surface exposes every dsh_* door (19 in 1.2.0: 17 core + 2 full-only)', async () => {
   const src = await import('node:fs');
   // The declaration table owns the count; `mcp.ts` only builds the server now.
   // Since 1.1.0 every row goes through the one generic `door()` helper (one
   // registerTool call), so count the door() calls, not the SDK calls.
   const text = src.readFileSync(new URL('../../src/tools.ts', import.meta.url), 'utf8');
   const count = [...text.matchAll(/\n  door\('/g)].length;
-  assert.equal(count, 24);
+  assert.equal(count, 19);
   assert.equal([...text.matchAll(/server\.registerTool\(/g)].length, 1, 'one registration point (the helper)');
   const surface = src.readFileSync(new URL('../../src/mcp.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(surface, /server\.registerTool\(/, 'declarations belong in tools.ts');
   assert.match(text, /dsh_update_goal/);
-  assert.match(text, /dsh_create_goal/);
-  assert.match(text, /dsh_revise_goal/);
+  // 1.2.0 deleted the four goal aliases and dsh_get_session: they must not come back.
+  assert.doesNotMatch(text, /'dsh_create_goal'|'dsh_revise_goal'|'dsh_pause_goal'|'dsh_resume_goal'|'dsh_get_session'/);
 });
 
 test('Test A — session todos survive natively after a successful push', async () => {
@@ -733,7 +733,7 @@ test('F3/F9: the default projection is unchanged and still releases the workspac
   assert.equal(releases, 2, 'detail=session must release the lock too');
 });
 
-test('D-3: a pause through dsh_update_goal reports checkpoint_revision like dsh_pause_goal', async () => {
+test('D-3: a pause through dsh_update_goal reports checkpoint_revision', async () => {
   const { bridge } = makeStatefulBridge();
   const started = await bridge.startGoal({ workspace: 'ws-1', goal: 'pause me' });
   const paused = await bridge.updateGoal({ session_id: started.session_id, action: 'pause' });

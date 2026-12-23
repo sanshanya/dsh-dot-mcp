@@ -31,7 +31,7 @@ dsh plugin --profile web add /path/to/this/tree
 
 The profile pins `dsh-dot-mcp` as a `link:` dependency, so rebuilding this tree
 refreshes it; the host must recompose (reload/restart) to load new code. This
-tree is **v1.1.0**, tested on DSH **0.3.0-rc.4** (the npm latest) with
+tree is **v1.2.0**, tested on DSH **0.3.0-rc.4** (the npm latest) with
 **cordis 4.2.1** and **schemastery 3.20.1**. Compatibility is declared once, in
 `engines.dsh` (`^0.3.0-rc.2`) — the floor stays at the host we were running when
 the contract was written; the tested baseline may be newer, never older. The
@@ -42,7 +42,7 @@ Since 0.3 the host builds sessions through `ctx.sessionData` and
 `ctx.sessionStore`, and agents through `ctx.agents`; the bridge uses those
 directly rather than any private registry.
 
-## The tools: 17 served, 24 available
+## The tools: 17 served, 19 available
 
 A deployment serves **one of two surfaces** (config `surface`, switchable live
 from the settings panel):
@@ -50,9 +50,9 @@ from the settings panel):
 | Surface | Tools | `tools/list` | For |
 | --- | --- | --- | --- |
 | `core` (default) | **17** | 13,074 chars · ≈3.6k tokens | one door per intent |
-| `full` | **24** | 17,563 chars · ≈4.9k tokens | + goal aliases, long-form inspector, receipt lookup, plaintext credentials |
+| `full` | **19** | 14,144 chars · ≈3.9k tokens | + delivery receipt, plaintext credentials |
 
-Every door carries MCP **annotations**: the 11 readers say `readOnlyHint: true`
+Every door carries MCP **annotations**: the 10 readers say `readOnlyHint: true`
 (safe to auto-approve), additive writes say `destructiveHint: false`, the two
 idempotent stops say `idempotentHint: true`, and the two decisive doors
 (`dsh_approve`, `dsh_tool_call`) stay all-default. Only flags that differ from
@@ -70,11 +70,11 @@ is not registered, so calling it returns `-32602 not found`. `dsh_health` report
   approval is answered with `dsh_approve` as usual.
 - **Sessions** — create, list (with `query`/`state`/`updated_after` search),
   inspect (`dsh_get_task_status`, `detail=session` for messages), continue,
-  cancel; `dsh_get_session` and `dsh_message_status` are `full`-only.
+  cancel; `dsh_message_status` (delivery receipt) is `full`-only.
 - **Native goals** — every verb maps onto the host's own GoalService. `core`
   carries one door per verb (`dsh_start_goal`, `dsh_update_goal` with
-  `action=revise|pause|resume`, `dsh_stop_goal`); the four aliases
-  (`create`/`revise`/`pause`/`resume`_goal) are `full`-only.
+  `action=revise|pause|resume`, `dsh_stop_goal`). The 1.0-era goal aliases and
+  `dsh_get_session` are gone in 1.2.0 — use these core doors.
 - **Wait plane** — `dsh_wait_goal` (goal loop, ≤30s) and
   `dsh_wait_until_action_required` (session leaves running/queued, ≤300s) are
   different engines and both stay on `core`.
@@ -102,7 +102,7 @@ tiers assert are in `test/integration/frozen-wire.mjs`.
 | `logLevel` | `info` | bridge log verbosity |
 | `autoApproveEscalations` | `false` | grant every escalation ask instead of parking it (unattended mode; grants are logged at `warn`) |
 | `enabled` | `true` | master switch: off refuses all MCP traffic with 503 while `/status` stays reachable |
-| `surface` | `core` | `core` (17 tools, one door per intent) or `full` (24: aliases + diagnostics) |
+| `surface` | `core` | `core` (17 tools, one door per intent) or `full` (19: the two diagnostics) |
 
 The budget/behavior rows are **volatile**: edit them live under
 设置 → 内置插件 → "DSH 桥 (dot-mcp)" (the tab in the screenshot), written back
@@ -135,7 +135,7 @@ release lane green against the real host (both integration lanes).
 | Release | `npm run test:release` | packs this tree, installs the tarball + official `dsh@0.3.0-rc.4` into a throwaway dir, runs the CLI lane and the real-host lane |
 | Live | `BRIDGE_DSH_DIR=... npm run test:live` | boots a real harness checkout and asserts the served `core` vocabulary |
 | Probe | `npm run probe -- --expect-sha <sha>` | read-only live check: prints the artifact identity first, asserts the running code is the build you published |
-| Golden | `npm run test:golden` | drives all 24 frozen doors over the real wire against a living **`full`-surface** test instance (0.9.x last measured: 87 pass · 0 fail; the 1.0.0 native-tool doors are covered by the unit and release lanes) |
+| Golden | `npm run test:golden` | drives the frozen doors over the real wire against a living **`full`-surface** test instance (0.9.x last measured: 87 pass · 0 fail; the 1.2.0 19-door surface is covered by the unit and release lanes) |
 
 ## License
 

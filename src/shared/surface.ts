@@ -23,7 +23,8 @@ export const DEFAULT_SURFACE: Surface = 'core';
 
 /**
  * The `core` surface: one entry per intent, no aliases, no diagnostics.
- * 15 names — reads, writes, approvals, goal control, and both wait loops.
+ * 17 names — reads, writes, approvals, goal control, both wait loops, and the
+ * native-tool door.
  */
 export const CORE_TOOL_NAMES: readonly string[] = [
   'dsh_health',
@@ -46,16 +47,12 @@ export const CORE_TOOL_NAMES: readonly string[] = [
 ];
 
 /**
- * `full`-only doors: four goal aliases (each a second door onto a verb that
- * `start_goal` / `update_goal` already own), the long-form session inspector,
- * the delivery-receipt lookup and the plaintext credential dump.
+ * `full`-only doors: two diagnostics, no new verbs. 1.2.0 removed the four goal
+ * aliases and `dsh_get_session` — each was a second door onto a verb that
+ * `dsh_start_goal` / `dsh_update_goal` / `dsh_get_task_status detail=session`
+ * already own, and together they were 76% of the full-only payload.
  */
 export const FULL_ONLY_TOOL_NAMES: readonly string[] = [
-  'dsh_create_goal',
-  'dsh_revise_goal',
-  'dsh_pause_goal',
-  'dsh_resume_goal',
-  'dsh_get_session',
   'dsh_message_status',
   'dsh_credential_status',
 ];
@@ -66,7 +63,6 @@ export const ALL_TOOL_NAMES: readonly string[] = [
   'dsh_list_workspaces',
   'dsh_create_session',
   'dsh_list_sessions',
-  'dsh_get_session',
   'dsh_send_message',
   'dsh_message_status',
   'dsh_get_task_status',
@@ -74,10 +70,6 @@ export const ALL_TOOL_NAMES: readonly string[] = [
   'dsh_cancel_task',
   'dsh_answer_question',
   'dsh_approve',
-  'dsh_create_goal',
-  'dsh_revise_goal',
-  'dsh_pause_goal',
-  'dsh_resume_goal',
   'dsh_wait_until_action_required',
   'dsh_credential_status',
   'dsh_start_goal',
@@ -105,17 +97,10 @@ export function asSurface(value: unknown): Surface {
 }
 
 /**
- * Legacy name → the door that owns the same verb on the `core` surface.
- * Shipped as data (readable from `dsh_health`), never as extra registered
- * aliases: adding the aliases back would undo the whole point of `core`.
- *
- * `dsh_credential_status` has no equivalent — switch to `full` to read it.
+ * A `full`-only name → the core door that owns the same verb. Since 1.2.0 the
+ * only entry is the receipt lookup; the removed goal aliases are gone, not
+ * hidden. `dsh_credential_status` has no core equivalent — switch to `full`.
  */
 export const TOOL_REPLACEMENTS: Readonly<Record<string, string>> = {
-  dsh_create_goal: 'dsh_start_goal',
-  dsh_revise_goal: 'dsh_update_goal',
-  dsh_pause_goal: 'dsh_update_goal',
-  dsh_resume_goal: 'dsh_update_goal',
-  dsh_get_session: 'dsh_get_task_status',
   dsh_message_status: 'dsh_send_message',
 };
