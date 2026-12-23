@@ -23,7 +23,7 @@ export const DEFAULT_SURFACE: Surface = 'core';
 
 /**
  * The `core` surface: one entry per intent, no aliases, no diagnostics.
- * 15 names — reads, writes, approvals, goal control and the native-tool door.
+ * 13 names — reads, writes, approvals, goal control and the native-tool door.
  * No wait doors since 1.3.0: the caller polls `dsh_get_task_status` itself
  * (`next.recommendation` says whether to wait, approve, answer, or stop).
  */
@@ -38,9 +38,7 @@ export const CORE_TOOL_NAMES: readonly string[] = [
   'dsh_cancel_task',
   'dsh_answer_question',
   'dsh_approve',
-  'dsh_start_goal',
-  'dsh_update_goal',
-  'dsh_stop_goal',
+  'dsh_control_goal',
   'dsh_tools',
   'dsh_tool_call',
 ];
@@ -49,7 +47,9 @@ export const CORE_TOOL_NAMES: readonly string[] = [
  * `full`-only doors: two diagnostics, no new verbs. 1.2.0 removed the four goal
  * aliases and `dsh_get_session` — each was a second door onto a verb that
  * `dsh_start_goal` / `dsh_update_goal` / `dsh_get_task_status detail=session`
- * already own, and together they were 76% of the full-only payload.
+ * already own, and together they were 76% of the full-only payload. 1.4.0 then
+ * folded the three goal doors into `dsh_control_goal` (action=start|revise|
+ * pause|resume|stop).
  */
 export const FULL_ONLY_TOOL_NAMES: readonly string[] = [
   'dsh_message_status',
@@ -70,9 +70,7 @@ export const ALL_TOOL_NAMES: readonly string[] = [
   'dsh_answer_question',
   'dsh_approve',
   'dsh_credential_status',
-  'dsh_start_goal',
-  'dsh_update_goal',
-  'dsh_stop_goal',
+  'dsh_control_goal',
   'dsh_tools',
   'dsh_tool_call',
 ];

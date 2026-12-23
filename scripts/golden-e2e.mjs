@@ -612,42 +612,42 @@ section('native goal lifecycle');
 
 const goalA = `GOLDEN-GOAL-A ${RUN}: keep this goal active — write one line to golden-goal-log.txt per round and stop the round. Do not mark the goal complete.`;
 const goalB = `GOLDEN-GOAL-B ${RUN}: the objective was revised.`;
-const goalC = `GOLDEN-GOAL-C ${RUN}: revised again through dsh_update_goal.`;
+const goalC = `GOLDEN-GOAL-C ${RUN}: revised again through dsh_control_goal.`;
 
-const goalPort = await call('dsh_start_goal', { workspace: workspace.id, goal: goalA, max_goal_rounds: 8 });
+const goalPort = await call('dsh_control_goal', { action: 'start', workspace: workspace.id, goal: goalA, max_goal_rounds: 8 });
 const goalSession = goalPort.session_id;
-check('dsh_start_goal creates a native goal on a session of its own',
+check('dsh_control_goal action=start creates a native goal on a session of its own',
   typeof goalSession === 'string' && goalPort.goal?.phase === 'active' && goalPort.goal?.objective === goalA,
   `${goalPort.goal?.phase} rev ${goalPort.goal?.revision}`);
-check('dsh_start_goal relays the round budget', goalPort.goal?.max_goal_rounds === 8, String(goalPort.goal?.max_goal_rounds));
+check('dsh_control_goal action=start relays the round budget', goalPort.goal?.max_goal_rounds === 8, String(goalPort.goal?.max_goal_rounds));
 check('an armed goal points the caller at its next poll',
   goalPort.continuation_required === true && goalPort.next_tool_call?.tool === 'dsh_get_task_status',
   `continuation_required=${goalPort.continuation_required}`);
-mark('dsh_start_goal');
+mark('dsh_control_goal');
 
-const reused = await call('dsh_start_goal', { workspace: workspace.id, goal: goalA, max_goal_rounds: 8 });
-check('dsh_start_goal reuses an identical active goal idempotently',
+const reused = await call('dsh_control_goal', { action: 'start', workspace: workspace.id, goal: goalA, max_goal_rounds: 8 });
+check('dsh_control_goal action=start reuses an identical active goal idempotently',
   reused.session_id === goalSession && reused.existing_goal_reused === true && reused.goal?.revision === goalPort.goal?.revision,
   `same session ${reused.session_id === goalSession} · reused ${reused.existing_goal_reused}`);
 
-const started = await call('dsh_start_goal', { workspace: workspace.id, session_id: goalSession, goal: goalA });
-check('dsh_start_goal reuses the identical goal on an existing session',
+const started = await call('dsh_control_goal', { action: 'start', workspace: workspace.id, session_id: goalSession, goal: goalA });
+check('dsh_control_goal action=start reuses the identical goal on an existing session',
   started.existing_goal_reused === true && started.session_id === goalSession, `reused ${started.existing_goal_reused}`);
-mark('dsh_start_goal');
-const foreign = await call('dsh_start_goal', { workspace: workspace.id, session_id: goalSession, goal: `${goalA} (different)` });
+mark('dsh_control_goal');
+const foreign = await call('dsh_control_goal', { action: 'start', workspace: workspace.id, session_id: goalSession, goal: `${goalA} (different)` });
 check('a second objective on a goal-bearing session fails closed', foreign.failure?.error?.code === 'GOAL_ALREADY_EXISTS',
   foreign.failure?.error?.code ?? 'no error');
-const locked = await call('dsh_start_goal', { workspace: workspace.id, goal: `GOLDEN-GOAL-LOCK ${RUN}` });
+const locked = await call('dsh_control_goal', { action: 'start', workspace: workspace.id, goal: `GOLDEN-GOAL-LOCK ${RUN}` });
 check('a concurrent mutable goal on the same workspace is refused',
   locked.failure?.error?.code === 'WORKSPACE_LOCKED' && locked.failure?.error?.details?.status === 'waiting_for_workspace_lock',
   `${locked.failure?.error?.code ?? 'no error'} · ${locked.failure?.error?.details?.status ?? 'no details'}`);
 
-const paused = await call('dsh_update_goal', { session_id: goalSession, action: 'pause' });
-check('dsh_update_goal action=pause parks the durable phase and reports its checkpoint',
+const paused = await call('dsh_control_goal', { session_id: goalSession, action: 'pause' });
+check('dsh_control_goal action=pause parks the durable phase and reports its checkpoint',
   paused.paused === true && paused.goal?.phase === 'paused' && paused.goal?.activation === 'disarmed'
   && typeof paused.checkpoint_revision === 'number' && paused.checkpoint_revision === paused.goal?.revision,
   `phase ${paused.goal?.phase} · checkpoint rev ${paused.checkpoint_revision}`);
-mark('dsh_update_goal action=pause');
+mark('dsh_control_goal action=pause');
 
 // With the wait doors gone (1.3.0) the caller polls dsh_get_task_status: the
 // paused goal is visible as goal.phase / goal.activation in that snapshot.
@@ -659,42 +659,42 @@ check('dsh_get_task_status reports the paused goal to a polling caller',
   `phase ${pausedStatus.goal?.phase} · activation ${pausedStatus.goal?.activation}`);
 mark('dsh_get_task_status');
 
-const resumed = await call('dsh_update_goal', { session_id: goalSession, action: 'resume' });
-check('dsh_update_goal action=resume re-arms the paused goal',
+const resumed = await call('dsh_control_goal', { session_id: goalSession, action: 'resume' });
+check('dsh_control_goal action=resume re-arms the paused goal',
   resumed.goal?.phase === 'active' && resumed.goal?.activation === 'armed'
   && resumed.goal?.revision > paused.goal?.revision && resumed.continuation_required === true,
   `phase ${resumed.goal?.phase} · rev ${paused.goal?.revision} → ${resumed.goal?.revision}`);
-mark('dsh_update_goal action=resume');
+mark('dsh_control_goal action=resume');
 
-const revised = await call('dsh_update_goal', { session_id: goalSession, action: 'revise', goal: goalB, max_goal_rounds: 12 });
-check('dsh_update_goal action=revise edits the objective and the round budget',
+const revised = await call('dsh_control_goal', { session_id: goalSession, action: 'revise', goal: goalB, max_goal_rounds: 12 });
+check('dsh_control_goal action=revise edits the objective and the round budget',
   revised.goal?.objective === goalB && revised.goal?.max_goal_rounds === 12 && revised.goal?.revision > resumed.goal?.revision,
   `rev ${resumed.goal?.revision} → ${revised.goal?.revision} · budget ${revised.goal?.max_goal_rounds}`);
-mark('dsh_update_goal action=revise');
-const stale = await call('dsh_update_goal', { session_id: goalSession, action: 'revise', goal: `${goalB} again`, expected_revision: 1 });
+mark('dsh_control_goal action=revise');
+const stale = await call('dsh_control_goal', { session_id: goalSession, action: 'revise', goal: `${goalB} again`, expected_revision: 1 });
 check('a stale expected_revision is refused', stale.failure?.error?.code === 'REVISION_CONFLICT',
   stale.failure?.error?.code ?? 'no error');
 
-const pausedByUpdate = await call('dsh_update_goal', { session_id: goalSession, action: 'pause' });
-check('dsh_update_goal action=pause parks the goal',
+const pausedByUpdate = await call('dsh_control_goal', { session_id: goalSession, action: 'pause' });
+check('dsh_control_goal action=pause parks the goal',
   pausedByUpdate.goal?.phase === 'paused' && pausedByUpdate.goal?.activation === 'disarmed', String(pausedByUpdate.goal?.phase));
-const resumedByUpdate = await call('dsh_update_goal', { session_id: goalSession, action: 'resume' });
-check('dsh_update_goal action=resume re-arms the goal',
+const resumedByUpdate = await call('dsh_control_goal', { session_id: goalSession, action: 'resume' });
+check('dsh_control_goal action=resume re-arms the goal',
   resumedByUpdate.goal?.phase === 'active' && resumedByUpdate.goal?.activation === 'armed', String(resumedByUpdate.goal?.phase));
-const revisedByUpdate = await call('dsh_update_goal', { session_id: goalSession, action: 'revise', goal: goalC });
-check('dsh_update_goal action=revise edits the objective',
+const revisedByUpdate = await call('dsh_control_goal', { session_id: goalSession, action: 'revise', goal: goalC });
+check('dsh_control_goal action=revise edits the objective',
   revisedByUpdate.goal?.objective === goalC && revisedByUpdate.goal?.revision > resumedByUpdate.goal?.revision,
   `rev ${resumedByUpdate.goal?.revision} → ${revisedByUpdate.goal?.revision}`);
-mark('dsh_update_goal');
+mark('dsh_control_goal');
 
-const stoppedGoal = await call('dsh_stop_goal', { session_id: goalSession });
-check('dsh_stop_goal stops the goal and reports it was not already stopped',
+const stoppedGoal = await call('dsh_control_goal', { action: 'stop', session_id: goalSession });
+check('dsh_control_goal action=stop stops the goal and reports it was not already stopped',
   stoppedGoal.stopped === true && stoppedGoal.already_stopped === false, JSON.stringify(stoppedGoal).slice(0, 90));
-mark('dsh_stop_goal');
-const stoppedAgain = await call('dsh_stop_goal', { session_id: goalSession });
-check('dsh_stop_goal is idempotent', stoppedAgain.stopped === true && stoppedAgain.already_stopped === true,
+mark('dsh_control_goal');
+const stoppedAgain = await call('dsh_control_goal', { action: 'stop', session_id: goalSession });
+check('dsh_control_goal action=stop is idempotent', stoppedAgain.stopped === true && stoppedAgain.already_stopped === true,
   `already_stopped=${stoppedAgain.already_stopped}`);
-const afterStop = await call('dsh_update_goal', { session_id: goalSession, action: 'revise', goal: `${goalC} post-stop` });
+const afterStop = await call('dsh_control_goal', { session_id: goalSession, action: 'revise', goal: `${goalC} post-stop` });
 check('a stopped goal is gone (native tombstone, not a live goal)', afterStop.failure?.error?.code === 'GOAL_NOT_FOUND',
   afterStop.failure?.error?.code ?? 'no error');
 const noGoalStatus = await call('dsh_get_task_status', { session_id: goalSession });
@@ -702,19 +702,19 @@ check('dsh_get_task_status reports no goal once the goal is cleared', noGoalStat
 
 // The plan really is embedded into the objective (audit A#4), and the workspace
 // lock released by the stop above is reusable — this is the proof of both.
-const planGoal = await call('dsh_start_goal', {
+const planGoal = await call('dsh_control_goal', { action: 'start',
   workspace: workspace.id,
   goal: `GOLDEN-GOAL-PLAN ${RUN}`,
   plan: 'STEP-ONE: write one line to golden-goal-log.txt.',
   max_goal_rounds: 1,
 });
-check('dsh_start_goal embeds the plan into the objective',
+check('dsh_control_goal action=start embeds the plan into the objective',
   String(planGoal.goal?.objective ?? '').includes('STEP-ONE: write one line to golden-goal-log.txt.')
   && String(planGoal.goal?.objective ?? '').includes(`GOLDEN-GOAL-PLAN ${RUN}`),
   JSON.stringify(String(planGoal.goal?.objective ?? '').slice(0, 80)));
 check('the workspace lock is reusable after a stop', planGoal.goal?.phase === 'active', String(planGoal.goal?.phase));
-await call('dsh_update_goal', { session_id: planGoal.session_id, action: 'pause' });
-await call('dsh_stop_goal', { session_id: planGoal.session_id });
+await call('dsh_control_goal', { session_id: planGoal.session_id, action: 'pause' });
+await call('dsh_control_goal action=stop', { session_id: planGoal.session_id });
 
 // ── §7 fail-closed edges ────────────────────────────────────────────────────
 section('fail-closed edges');
@@ -734,7 +734,7 @@ check('unknown question fails closed', ghostQuestion.failure?.error?.code === 'Q
 const badWorkspace = await call('dsh_create_session', { workspace: '/tmp/never-registered-by-dsh' });
 check('an unregistered workspace is refused', badWorkspace.failure?.error?.code === 'WORKSPACE_NOT_FOUND',
   badWorkspace.failure?.error?.code ?? 'no error');
-const emptyGoal = await call('dsh_start_goal', { workspace: workspace.id, goal: '   ' });
+const emptyGoal = await call('dsh_control_goal', { action: 'start', workspace: workspace.id, goal: '   ' });
 check('an empty goal is refused before any session is created', emptyGoal.failure?.error?.code === 'EMPTY_GOAL',
   emptyGoal.failure?.error?.code ?? 'no error');
 

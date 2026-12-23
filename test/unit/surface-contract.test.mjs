@@ -149,6 +149,41 @@ test('get_task_status advertises detail without changing the default projection'
   assert.equal(shape.detail.safeParse(undefined).success, true, 'detail must stay optional');
   assert.ok('max_items' in shape && 'max_chars' in shape);
 });
+
+test('dsh_control_goal routes actions onto the three goal verbs and rejects missing args', async () => {
+  const calls = [];
+  const bridge = {
+    async startGoal(input) { calls.push(['startGoal', input]); return { ok: 'start' }; },
+    async updateGoal(input) { calls.push(['updateGoal', input]); return { ok: 'update' }; },
+    async stopGoal(sessionId) { calls.push(['stopGoal', sessionId]); return { ok: 'stop' }; },
+  };
+
+  const started = await callTool(bridge, 'dsh_control_goal', { action: 'start', workspace: 'ws-1', goal: 'g', plan: 'p' });
+  assert.equal(started.isError, undefined);
+  assert.deepEqual(calls.at(-1), ['startGoal', { workspace: 'ws-1', goal: 'g', plan: 'p' }]);
+
+  await callTool(bridge, 'dsh_control_goal', { action: 'revise', session_id: 's1', goal: 'g2', expected_revision: 3 });
+  assert.deepEqual(calls.at(-1), ['updateGoal', { session_id: 's1', goal: 'g2', expected_revision: 3, action: 'revise' }]);
+
+  await callTool(bridge, 'dsh_control_goal', { action: 'pause', session_id: 's1' });
+  assert.deepEqual(calls.at(-1), ['updateGoal', { session_id: 's1', action: 'pause' }]);
+
+  await callTool(bridge, 'dsh_control_goal', { action: 'resume', session_id: 's1' });
+  assert.deepEqual(calls.at(-1), ['updateGoal', { session_id: 's1', action: 'resume' }]);
+
+  await callTool(bridge, 'dsh_control_goal', { action: 'stop', session_id: 's1' });
+  assert.deepEqual(calls.at(-1), ['stopGoal', 's1']);
+
+  const missingWorkspace = await callTool(bridge, 'dsh_control_goal', { action: 'start', goal: 'g' });
+  assert.equal(missingWorkspace.isError, true);
+  assert.equal(missingWorkspace.structuredContent.error.code, 'INVALID_ARGUMENT');
+
+  const missingSession = await callTool(bridge, 'dsh_control_goal', { action: 'pause' });
+  assert.equal(missingSession.isError, true);
+  assert.equal(missingSession.structuredContent.error.code, 'INVALID_ARGUMENT');
+  assert.equal(calls.length, 5, 'a rejected call must not reach the bridge');
+});
+
 // ── 0.9.1: error representation and list pagination ─────────────────────────
 
 async function callTool(bridge, name, args = {}) {
@@ -227,10 +262,10 @@ test('tool annotations: read-only is claimed only by readers, and only as hints'
   // Additive writes never delete (destructiveHint=false); they are otherwise
   // left at the spec defaults (open world, not idempotent).
   assert.deepEqual(withFlag((a) => a.destructiveHint === false && a.readOnlyHint !== true), [
-    'dsh_answer_question', 'dsh_create_session', 'dsh_send_message', 'dsh_start_goal', 'dsh_update_goal',
+    'dsh_answer_question', 'dsh_control_goal', 'dsh_create_session', 'dsh_send_message',
   ]);
   // Idempotent stops.
-  assert.deepEqual(withFlag((a) => a.idempotentHint === true && a.readOnlyHint !== true), ['dsh_cancel_task', 'dsh_stop_goal']);
+  assert.deepEqual(withFlag((a) => a.idempotentHint === true && a.readOnlyHint !== true), ['dsh_cancel_task']);
   // approve and native tool calls: all defaults already say "destructive, open
   // world, not idempotent" — they carry no annotations object at all.
   for (const name of ['dsh_approve', 'dsh_tool_call']) assert.equal(tools[name].annotations, undefined);

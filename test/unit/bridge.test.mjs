@@ -453,22 +453,21 @@ function settle(agent) {
   agent.inbox.nextTurn = [];
 }
 
-  const src = await import('node:fs');
-
-test('MCP surface exposes every dsh_* door (17 in 1.3.0: 15 core + 2 full-only)', async () => {
+test('MCP surface exposes every dsh_* door (15 in 1.4.0: 13 core + 2 full-only)', async () => {
   const src = await import('node:fs');
   // The declaration table owns the count; `mcp.ts` only builds the server now.
   // Since 1.1.0 every row goes through the one generic `door()` helper (one
   // registerTool call), so count the door() calls, not the SDK calls.
   const text = src.readFileSync(new URL('../../src/tools.ts', import.meta.url), 'utf8');
   const count = [...text.matchAll(/\n  door\('/g)].length;
-  assert.equal(count, 17);
+  assert.equal(count, 15);
   assert.equal([...text.matchAll(/server\.registerTool\(/g)].length, 1, 'one registration point (the helper)');
   const surface = src.readFileSync(new URL('../../src/mcp.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(surface, /server\.registerTool\(/, 'declarations belong in tools.ts');
-  assert.match(text, /dsh_update_goal/);
-  // 1.2.0 deleted the four goal aliases and dsh_get_session: they must not come back.
-  assert.doesNotMatch(text, /'dsh_create_goal'|'dsh_revise_goal'|'dsh_pause_goal'|'dsh_resume_goal'|'dsh_get_session'/);
+  assert.match(text, /dsh_control_goal/);
+  // 1.2.0 deleted the four goal aliases and dsh_get_session; 1.4.0 folded the
+  // three goal doors into dsh_control_goal: none of the old names may come back.
+  assert.doesNotMatch(text, /'dsh_create_goal'|'dsh_revise_goal'|'dsh_pause_goal'|'dsh_resume_goal'|'dsh_get_session'|'dsh_start_goal'|'dsh_update_goal'|'dsh_stop_goal'/);
 });
 
 test('Test A — session todos survive natively after a successful push', async () => {
@@ -592,7 +591,7 @@ test('F3/F9: the default projection is unchanged and still releases the workspac
   assert.equal(releases, 2, 'detail=session must release the lock too');
 });
 
-test('D-3: a pause through dsh_update_goal reports checkpoint_revision', async () => {
+test('D-3: a pause through dsh_control_goal reports checkpoint_revision', async () => {
   const { bridge } = makeStatefulBridge();
   const started = await bridge.startGoal({ workspace: 'ws-1', goal: 'pause me' });
   const paused = await bridge.updateGoal({ session_id: started.session_id, action: 'pause' });

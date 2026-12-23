@@ -13,10 +13,10 @@ disagree, the code is right (the last section says what that cost once).
 ## Shape
 
 ```
-MCP clients ────── 15 core / 17 full ──▶ mcp.ts        the server object (17)
+MCP clients ────── 13 core / 15 full ──▶ mcp.ts        the server object (15)
                                           │
                                           ▼
-                                       tools.ts       the 17 declarations + zod
+                                       tools.ts       the 15 declarations + zod
                                           │  safe() from mcp-result.ts (47)
                                           ▼
                                      bridge.ts        the facade the tools map onto:
@@ -55,7 +55,7 @@ copy).
 
 | Module | Owns | Depends on |
 | --- | --- | --- |
-| `tools.ts` | the 17 tool declarations, their zod schemas, and the one Bridge verb each maps onto. One table split by surface (`core` 15 / `full` 17), no state: the wire contract's source side | `bridge`, `mcp-result`, `shared/surface` |
+| `tools.ts` | the 15 tool declarations, their zod schemas, and the one Bridge verb each maps onto. One table split by surface (`core` 13 / `full` 15), no state: the wire contract's source side | `bridge`, `mcp-result`, `shared/surface` |
 | `mcp-result.ts` | the MCP result convention: one JSON text block per success, `{error:{code,message}}` + `isError` per failure | `errors` |
 | `mcp.ts` | the `McpServer` object ChatGPT connects to; no declarations, no handlers | `tools`, `version` |
 | `bridge.ts` | the facade: session lifecycle, status/result views, the native-goal verbs, the workspace boundary, request-id replay, and the two thin forwarders `dsh_approve`/`dsh_answer_question` to the relay | everything below |
@@ -161,7 +161,7 @@ Every goal verb is a structural call into the host's `GoalService`
 armed/disarmed edge. The bridge adds exactly three things: the wire shape, the
 error vocabulary, and one ordering — **pause first accepts the native CAS and
 disarms, then cancels and awaits quiescence** (`doPause`, reached through
-`dsh_update_goal action=pause`). `dsh_start_goal` reuses an
+`dsh_control_goal action=pause`). `dsh_control_goal action=start` reuses an
 identical active objective on the same workspace, replace a completed one, and
 refuse a foreign active goal (`GOAL_ALREADY_EXISTS`) or a workspace held by
 another live mutable session (`WORKSPACE_LOCKED`, `workspace_lock_override`
@@ -316,23 +316,27 @@ Approvals/questions: `APPROVAL_NOT_FOUND`, `APPROVAL_SESSION_MISMATCH`,
 Codes are asserted by name in the unit and real-boundary lanes; they are part
 of the wire contract, not prose.
 
-## Wire contract (frozen at 17 tools)
+## Wire contract (frozen at 15 tools)
 
 Sessions (4): `create_session, list_sessions, send_message, cancel_task`.
-Goals (3): `start_goal, update_goal, stop_goal`. Read projections (2):
-`get_task_status, get_result`. Answers (2): `approve, answer_question`. Native
-tools (2): `tools, tool_call`. Meta (2): `health, list_workspaces`.
+Goals (1): `control_goal` (`action=start|revise|pause|resume|stop`). Read
+projections (2): `get_task_status, get_result`. Answers (2): `approve,
+answer_question`. Native tools (2): `tools, tool_call`. Meta (2): `health,
+list_workspaces`.
 
 1.2.0 deleted five repeated doors (four goal aliases + `get_session`); 1.3.0
 deleted the two wait doors (`wait_goal`, `wait_until_action_required`) — the
-caller polls `dsh_get_task_status` itself and reads `next.recommendation`. The
-wire is 17 names: 15 on `core` (the default) plus two `full`-only diagnostics
-(`message_status`, `credential_status`). Renaming any of them breaks the
-deployed ChatGPT actions config. The literal list lives in exactly one place —
-`test/integration/frozen-wire.mjs` — and both real-boundary lanes assert
-set-equality against it (never against `src/`, which could drift with the code
-under test). A deployment serves 15 on `core` or all 17 on `full`; an action
-config naming anything outside the served set fails at call time with `not found`.
+caller polls `dsh_get_task_status` itself and reads `next.recommendation`.
+1.4.0 folded the three goal doors into one `dsh_control_goal`
+(`action=start|revise|pause|resume|stop`; start needs workspace+goal, the
+others session_id). The wire is 15 names: 13 on `core` (the default) plus two
+`full`-only diagnostics (`message_status`, `credential_status`). Renaming any
+of them breaks the deployed ChatGPT actions config. The literal list lives in
+exactly one place — `test/integration/frozen-wire.mjs` — and both real-boundary
+lanes assert set-equality against it (never against `src/`, which could drift
+with the code under test). A deployment serves 13 on `core` or all 15 on
+`full`; an action config naming anything outside the served set fails at call
+time with `not found`.
 
 ## Verification
 
@@ -347,7 +351,7 @@ not additional evidence for the new baseline.
 | --- | --- | --- | --- |
 | Unit | `npm test` | 294 tests over synthetic contexts and isolated host-service fixtures | 294/294 |
 | Release | `npm run test:release` | packs this tree, installs the tarball + official `dsh@0.3.0-rc.4` into a throwaway dir, asserts one compiled artifact per source module (no `lib/` ghosts), runs the two real-boundary lanes there | 2/2, 68 files |
-| Live | `BRIDGE_DSH_DIR=… npm run test:live` | boots a real harness checkout in a throwaway profile on a probed free port (never the shipped 3456) and asserts the served vocabulary | 1/1, 17 tools |
+| Live | `BRIDGE_DSH_DIR=… npm run test:live` | boots a real harness checkout in a throwaway profile on a probed free port (never the shipped 3456) and asserts the served vocabulary | 1/1, 15 tools |
 | Golden | `npm run test:golden` | drives a RUNNING instance over MCP: real model turns, both relays, the goal lifecycle, the fail-closed edges — and fails if any frozen tool was never invoked | 87 pass · 0 fail · 0 skip (22/22 happy); 70 · 0 · 1 with `autoApproveEscalations` on |
 
 The golden lane's coverage ledger is what keeps "all 22 tools are covered" a

@@ -24,6 +24,7 @@ import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { Bridge } from './bridge.js';
 import { safe } from './mcp-result.js';
+import { BridgeError } from './errors.js';
 import { visibleUnder, type Surface } from './shared/surface.js';
 
 /**
@@ -178,7 +179,7 @@ export function registerBridgeTools(server: McpServer, bridge: Bridge, surface: 
 
   door('dsh_cancel_task', 'Cancel the running task', STOP,
     'Cancel the active turn of a live session. No processes are killed ' +
-    '(external_jobs_may_run=true). For a supervised goal use dsh_stop_goal.',
+    '(external_jobs_may_run=true). For a supervised goal use dsh_control_goal action=stop.',
     z.object({ session_id: z.string().min(1) }),
     async (args) => bridge.cancelTask(args.session_id));
 
@@ -211,43 +212,37 @@ export function registerBridgeTools(server: McpServer, bridge: Bridge, surface: 
     z.object({}),
     async () => bridge.getCredentialStatus());
 
-  door('dsh_start_goal', 'Start a DSH goal', ADD,
-    'Create AND arm a native goal: rounds run until complete, blocked, paused or the budget ' +
-    'ends. Then poll dsh_get_task_status; next.recommendation says what the goal needs.',
+  door('dsh_control_goal', 'Control a DSH goal', ADD,
+    'Control a native DSH goal. action: start (workspace+goal) arms; revise edits ' +
+    'objective/rounds; pause parks; resume re-arms; stop clears (idempotent). Poll ' +
+    'dsh_get_task_status: goal.phase.',
     z.object({
-      workspace: z.string().min(1).describe('Workspace id, path or title'),
-      goal: z.string().min(1).max(20000).describe('Completion objective'),
-      plan: z.string().max(20000).optional().describe('Optional plan text'),
-      session_id: z.string().optional().describe('Continue this session; omit = new'),
+      action: z.enum(['start', 'revise', 'pause', 'resume', 'stop']),
+      session_id: z.string().min(1).optional()
+        .describe('Existing session (all but start)'),
+      workspace: z.string().min(1).optional().describe('Workspace id, path or title (start)'),
+      goal: z.string().min(1).max(20000).optional()
+        .describe('Objective (start); new objective (revise)'),
+      plan: z.string().max(20000).optional(),
       request_id: z.string().min(1).max(200).optional().describe('Idempotency key'),
-      expected_revision: z.number().int().min(1).optional().describe('Optimistic lock on revision'),
-      max_goal_rounds: z.number().int().min(1).optional().describe('Round budget (host default 256)'),
-      workspace_lock_override: z.boolean().optional()
-        .describe('Take over an existing mutable lock'),
-      read_only: z.boolean().optional()
-        .describe('Read-only audit; coexists with a mutable lock'),
+      expected_revision: z.number().int().min(1).optional().describe('Optimistic lock (goal revision)'),
+      max_goal_rounds: z.number().int().min(1).optional().describe('Round budget (default 256)'),
+      workspace_lock_override: z.boolean().optional().describe('Take over a mutable lock (start)'),
+      read_only: z.boolean().optional().describe('Read-only audit (start)'),
     }),
-    async (args) => bridge.startGoal(args));
-
-  door('dsh_update_goal', 'Revise, pause, or resume a DSH goal', ADD,
-    'Update an EXISTING goal: revise edits objective/rounds, pause parks it, resume re-arms. ' +
-    'Revision-checked via expected_revision. Then poll dsh_get_task_status if it re-arms.',
-    z.object({
-      session_id: z.string().min(1).describe('Existing DSH session that already has a goal'),
-      action: z.enum(['revise', 'pause', 'resume']).optional()
-        .describe('revise (default), pause, or resume'),
-      goal: z.string().max(20000).optional().describe('Replacement objective (revise)'),
-      expected_revision: z.number().int().min(1).optional().describe('Optimistic lock on the goal revision'),
-      max_goal_rounds: z.number().int().min(1).optional().describe('Replacement round budget (revise)'),
-      request_id: z.string().min(1).max(200).optional(),
-    }),
-    async (args) => bridge.updateGoal(args));
-
-  door('dsh_stop_goal', 'Stop a supervised DSH goal', STOP,
-    'Stop or interrupt a supervised goal. Idempotent; fails closed any parked approval or ' +
-    'question; does not kill processes.',
-    z.object({ session_id: z.string().min(1) }),
-    async (args) => bridge.stopGoal(args.session_id));
+    async (args) => {
+      const { action, ...rest } = args;
+      if (action === 'start') {
+        if (rest.workspace === undefined) throw new BridgeError('INVALID_ARGUMENT', 'dsh_control_goal action=start requires workspace');
+        if (rest.goal === undefined) throw new BridgeError('INVALID_ARGUMENT', 'dsh_control_goal action=start requires goal');
+        return bridge.startGoal({ ...rest, workspace: rest.workspace, goal: rest.goal });
+      }
+      if (rest.session_id === undefined) {
+        throw new BridgeError('INVALID_ARGUMENT', `dsh_control_goal action=${action} requires session_id`);
+      }
+      if (action === 'stop') return bridge.stopGoal(rest.session_id);
+      return bridge.updateGoal({ ...rest, session_id: rest.session_id, action });
+    });
 
   door('dsh_tools', 'List the native DSH tools for a session', READ,
     "List the native DSH tools this session's agent can call now (file, shell, web, plugin tools), " +

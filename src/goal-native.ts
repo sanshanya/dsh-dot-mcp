@@ -253,7 +253,7 @@ export function titleFromGoal(goal: string): string {
 
 // ── goal tool wire results ──────────────────────────────────────────────────
 
-/** Wire output of dsh_start_goal / dsh_create_goal / revise/update/resume. */
+/** Wire output of dsh_control_goal (start/revise/pause/resume). */
 export interface GoalStartResult {
   session_id: string;
   status: string;

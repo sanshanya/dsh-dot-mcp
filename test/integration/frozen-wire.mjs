@@ -32,11 +32,9 @@ export const FROZEN_TOOL_NAMES = [
   'dsh_list_workspaces',
   'dsh_message_status',
   'dsh_send_message',
-  'dsh_start_goal',
-  'dsh_stop_goal',
+  'dsh_control_goal',
   'dsh_tool_call',
   'dsh_tools',
-  'dsh_update_goal',
 ];
 
 /**
@@ -55,11 +53,9 @@ export const CORE_TOOL_NAMES = [
   'dsh_list_sessions',
   'dsh_list_workspaces',
   'dsh_send_message',
-  'dsh_start_goal',
-  'dsh_stop_goal',
+  'dsh_control_goal',
   'dsh_tool_call',
   'dsh_tools',
-  'dsh_update_goal',
 ];
 
 /**

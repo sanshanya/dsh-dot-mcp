@@ -1688,7 +1688,7 @@ export class Bridge {
           });
         }
         throw new BridgeError('GOAL_ALREADY_EXISTS',
-          `session ${sessionId} already has a ${current.phase} native goal (revision ${current.revision}); use dsh_update_goal`,
+          `session ${sessionId} already has a ${current.phase} native goal (revision ${current.revision}); use dsh_control_goal`,
           { goal_id: current.id, revision: current.revision });
       }
       // Fresh work never inherits the previous goal's concurrency exemption,
@@ -1718,7 +1718,7 @@ export class Bridge {
     },
   ): Promise<GoalStartResult> {
     const sessionId = input.session_id;
-    if (sessionId.trim() === '') throw new BridgeError('SESSION_REQUIRED', 'dsh_update_goal requires session_id');
+    if (sessionId.trim() === '') throw new BridgeError('SESSION_REQUIRED', 'dsh_control_goal requires session_id');
     const action = input.action ?? 'revise';
     const fingerprint = fingerprintRequest({
       session_id: sessionId,

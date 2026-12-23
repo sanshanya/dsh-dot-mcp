@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.4.0 — 2026-12-23
+
+### Merged the three goal doors into `dsh_control_goal`
+
+- `dsh_start_goal`, `dsh_update_goal`, `dsh_stop_goal` → one door with a
+  required `action`: `start | revise | pause | resume | stop`.
+  - `start` → startGoal (needs `workspace` + `goal`; optional `session_id`
+    continues that session, plus `plan`, `max_goal_rounds`,
+    `expected_revision`, `request_id`, `workspace_lock_override`, `read_only`)
+  - `revise` / `pause` / `resume` → updateGoal (need `session_id`; revise
+    takes the replacement `goal` / `max_goal_rounds`, all three accept
+    `expected_revision`, `request_id`)
+  - `stop` → stopGoal (needs `session_id`; idempotent, fails closed parked asks)
+  - action-specific requirements are checked in the handler: a missing
+    `workspace`/`goal` (start) or `session_id` (others) is `INVALID_ARGUMENT`
+    and never reaches the bridge.
+- Annotation: the merged door is `ADD` (`destructiveHint:false`), replacing
+  ADD+ADD+STOP. `stop` no longer advertises `idempotentHint` (start is not
+  idempotent) — the one remaining idempotent stop hint is `dsh_cancel_task`.
+- Surface: 15 → **13** core; full 17 → 15. core 11,459 → **10,007** chars
+  (≈2.8k tokens); full 12,529 → **11,077** (≈3.1k). `dsh_control_goal` is the
+  widest tool at 1,389 of the 1,400 per-tool cap (descriptions trimmed to fit).
+- Budget fixture: `core.tools` 13 / `maxTotal` 10,250; `full.tools` 15 /
+  `maxTotal` 11,350.
+- Synced: frozen wire 17 → 15; annotation lists; README/ARCHITECTURE wire
+  contract (Goals (1) `control_goal`); `dsh_cancel_task` description and the
+  bridge error messages now name `dsh_control_goal`; golden-e2e calls the
+  merged door (`action:'start'` added, stop via `action:'stop'`); 298 → **299**
+  tests (a dispatch/validation test for the five actions and two missing-arg
+  refusals).
+- Breaking for a client that still calls the three old names (`not found`).
+
 ## 1.3.0 — 2026-12-23
 
 Tool-surface diet, part two: 19 → **17** doors. The two wait doors are gone —
