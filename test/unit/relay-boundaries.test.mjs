@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
 import { Context } from '@deepseek-ai/cordis';
 import ApprovalService from '@deepseek-ai/dsh-user-approval';
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection';
+import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted';
 import { AskRelay } from '../../lib/ask-relay.js';
 
 const silentLog = { debug() {}, info() {}, warn() {}, error() {} };
@@ -22,7 +24,8 @@ function relayFor(overrides = {}) {
 
 /** In-memory audit only: no persistence, homes, workspaces, or credentials. */
 function agentFor(id, seed = []) {
-  const events = [ev('turn/start', {}), ...seed];
+  // Projection watermarks require the same contiguous sequence as a real log.
+  const events = [ev('turn/start', {}), ...seed].map((event, seq) => ({ ...event, seq }));
   const session = {
     events,
     get seq() { return events.length; },
@@ -39,7 +42,14 @@ function agentFor(id, seed = []) {
 
 async function nativeRelay(t) {
   const ctx = new Context();
+  // Native approval requires the registry to project turn/policy state, and the
+  // registry (0.2.3-alpha.3) now injects `sessionData` — it stopped carrying the
+  // state map itself. Install the real dependency chain so these tests exercise
+  // the host's own fold rather than a stub.
+  await ctx.plugin(PersistedSessionData);
+  await ctx.plugin(SessionProjectionRegistry);
   await ctx.plugin(ApprovalService);
+  assert.equal(typeof ctx.approval?.request, 'function', 'native approval service activated');
   const relay = relayFor();
   relay.start(ctx);
   t.after(async () => {

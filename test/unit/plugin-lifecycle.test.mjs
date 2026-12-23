@@ -101,14 +101,14 @@ test('the default surface is core: one door per intent', () => {
   const server = createMcpServer({});
   const names = Object.keys(server._registeredTools).sort();
   assert.deepEqual(names, [...CORE_TOOL_NAMES].sort());
-  assert.equal(names.length, 15);
+  assert.equal(names.length, CORE_TOOL_NAMES.length);
 });
 
 test('the full surface serves every frozen name', () => {
   const server = createMcpServer({}, 'full');
   const names = Object.keys(server._registeredTools).sort();
   assert.deepEqual(names, [...FROZEN_TOOL_NAMES].sort());
-  assert.equal(names.length, 22);
+  assert.equal(names.length, FROZEN_TOOL_NAMES.length);
 });
 
 test('core and full are the same table split by surface, not two tables', () => {
@@ -143,47 +143,44 @@ test('package clean script is ESM-safe under type:module', () => {
   assert.doesNotMatch(manifest.scripts.clean, /\brequire\s*\(/);
 });
 
-test('shared DSH host contracts are peers instead of ordinary dependencies', () => {
+test('shared DSH host contracts are never bundled; the host contract is engines.dsh', () => {
   const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
-  const sharedHostPackages = ['@deepseek-ai/cordis', '@deepseek-ai/dsh-llm'];
-
-  for (const packageName of sharedHostPackages) {
-    assert.equal(manifest.dependencies?.[packageName], undefined);
-    assert.equal(typeof manifest.peerDependencies?.[packageName], 'string');
-    assert.equal(typeof manifest.devDependencies?.[packageName], 'string');
+  for (const [name] of Object.entries(manifest.dependencies ?? {})) {
+    assert.ok(!name.startsWith('@deepseek-ai/dsh-'), `${name} must come from the host, not from us`);
   }
+  // 0.3: `engines.dsh` is the single compatibility declaration. When it is
+  // present DSH ignores every @deepseek-ai/dsh-* peer — and npm cannot resolve
+  // prerelease peer RANGES (0.3.0-rc.2 is outside `>=0.2.2-rc.1 <0.4.0-0` under
+  // npm's semver), so listing them as peers turns every install into ERESOLVE.
+  assert.equal(typeof manifest.engines?.dsh, 'string');
+  assert.ok(!Object.keys(manifest.peerDependencies ?? {}).some((name) => name.startsWith('@deepseek-ai/dsh-')),
+    'dsh peers would be ignored by the host and break npm install');
+  assert.equal(manifest.dependencies?.['@deepseek-ai/cordis'], undefined);
+  assert.equal(typeof manifest.peerDependencies?.['@deepseek-ai/cordis'], 'string');
+  assert.equal(typeof manifest.devDependencies?.['@deepseek-ai/cordis'], 'string');
 });
 
-test('package manifest pins ONE host baseline across every section', () => {
-  // The invariant is not "equals 0.2.1-rc.X" — writing a literal here means every
-  // host bump has to edit a test, and the realistic failure is a HALF bump (peer
-  // moved, dev left behind) which resolves to a tree that cannot install:
-  //   ERESOLVE: peer @deepseek-ai/dsh-llm@rc.5 from dsh-agent@rc.5
-  //             found @deepseek-ai/dsh-agent@rc.2
-  // So assert consistency, not a number: one baseline, every section, no ranges.
+test('package manifest pins ONE host baseline and derives engines.dsh from it', () => {
+  // One exact dev baseline (the version every test and the release lane boots),
+  // and an engines.dsh range anchored on that same version. A HALF bump — dev
+  // at rc.N+1 while engines still starts at rc.N — is the failure that actually
+  // happens, so both sides are compared here rather than a literal.
   const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
-  const pins = new Map();
-  for (const section of ['peerDependencies', 'devDependencies']) {
-    for (const [packageName, version] of Object.entries(manifest[section] ?? {})) {
-      if (!packageName.startsWith('@deepseek-ai/dsh-')) continue;
-      pins.set(`${section}.${packageName}`, version);
-    }
-  }
-  assert.ok(pins.size >= 15, `expected the dsh host packages to be pinned, saw ${pins.size}`);
-  const baselines = new Set(pins.values());
-  assert.equal(baselines.size, 1,
-    `every @deepseek-ai/dsh-* must pin one baseline, saw ${[...baselines].join(' / ')}: `
-    + [...pins].filter(([, version]) => version !== [...baselines][0]).map(([key]) => key).join(', '));
-  const [baseline] = [...baselines];
-  assert.match(baseline, /^\d+\.\d+\.\d+(-[0-9a-z.]+)?$/, 'an exact version, never a range: a range silently accepts an untested host');
+  const versions = new Set(
+    Object.entries(manifest.devDependencies ?? {})
+      .filter(([name]) => name.startsWith('@deepseek-ai/dsh-'))
+      .map(([, version]) => version));
+  assert.equal(versions.size, 1, `every dev @deepseek-ai/dsh-* must pin one baseline, saw ${[...versions].join(' / ')}`);
+  const [baseline] = versions;
+  assert.match(baseline, /^\d+\.\d+\.\d+-rc\.\d+$/, 'the tested host baseline is an exact prerelease');
 
-  // These five are the peer contract the host enforces before it will load us.
-  for (const name of ['agent', 'agent-preset-registry', 'session', 'session-title', 'llm']) {
-    assert.equal(manifest.peerDependencies[`@deepseek-ai/dsh-${name}`], baseline);
-    assert.equal(manifest.dependencies[`@deepseek-ai/dsh-${name}`], undefined, 'a bundled copy would shadow the host');
-  }
-  assert.equal(manifest.devDependencies['@deepseek-ai/cordis'], '4.0.5');
-  assert.equal(manifest.peerDependencies['@deepseek-ai/cordis'], '~4.0.5');
+  assert.equal(manifest.engines?.dsh, `^${baseline}`, 'engines.dsh must start at the tested baseline');
+  // ^0.3.0-rc.2 accepts the rc, the release, and 0.3.x — but not 0.4.0 or the
+  // previous minor line: those are simply another host contract.
+  assert.match(manifest.engines?.node ?? '', />=|\^|~|\d/, 'node engine declared');
+
+  assert.equal(manifest.devDependencies['@deepseek-ai/cordis'], '4.2.1');
+  assert.equal(manifest.peerDependencies['@deepseek-ai/cordis'], '>=4.2.0 <5');
 });
 
 test('package.json and package-lock.json carry the same release version', () => {

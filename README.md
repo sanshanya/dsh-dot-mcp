@@ -16,7 +16,7 @@ route DSH model traffic through ChatGPT.
 | Client | How it reaches the bridge | Notes |
 | --- | --- | --- |
 | **dot / Codex (local MCP client)** | direct `stdio`, or Streamable HTTP at `127.0.0.1:3456/mcp` | **best experience** — lowest latency, no tunnel |
-| **ChatGPT web / desktop connectors** | OpenAI Secure MCP Tunnel (`tunnel-client`) → `127.0.0.1:3456/mcp` | same surface as local clients (15 by default); the tunnel daemon must stay running |
+| **ChatGPT web / desktop connectors** | OpenAI Secure MCP Tunnel (`tunnel-client`) → `127.0.0.1:3456/mcp` | same surface as local clients (17 by default); the tunnel daemon must stay running |
 
 Both speak the identical stateless Streamable HTTP wire. The bridge has **no
 token and no auth headers**: the listener is loopback-only and DNS-rebinding
@@ -31,23 +31,35 @@ dsh plugin --profile web add /path/to/this/tree
 
 The profile pins `dsh-dot-mcp` as a `link:` dependency, so rebuilding this tree
 refreshes it; the host must recompose (reload/restart) to load new code. This
-tree is **v0.9.3** targeting DSH **0.2.1-rc.5**.
+tree is **v1.0.0** targeting DSH **0.3.0-rc.2**, with **cordis 4.2.1** and
+**schemastery 3.20.1**. Compatibility is declared once, in `engines.dsh`
+(`^0.3.0-rc.2`); the host ignores `@deepseek-ai/dsh-*` peers when that field is
+present, and npm cannot resolve prerelease peer ranges anyway.
 
-## The tools: 15 served, 22 available
+Since 0.3 the host builds sessions through `ctx.sessionData` and
+`ctx.sessionStore`, and agents through `ctx.agents`; the bridge uses those
+directly rather than any private registry.
+
+## The tools: 17 served, 24 available
 
 A deployment serves **one of two surfaces** (config `surface`, switchable live
 from the settings panel):
 
 | Surface | Tools | `tools/list` | For |
 | --- | --- | --- | --- |
-| `core` (default) | **15** | 10,726 chars · ≈3.0k tokens | one door per intent |
-| `full` | **22** | 14,695 chars · ≈4.1k tokens | + goal aliases, long-form inspector, receipt lookup, plaintext credentials |
+| `core` (default) | **17** | 11,966 chars · ≈3.3k tokens | one door per intent |
+| `full` | **24** | 15,983 chars · ≈4.4k tokens | + goal aliases, long-form inspector, receipt lookup, plaintext credentials |
 
 The surface is a **permission** surface, not a display filter: a name outside it
 is not registered, so calling it returns `-32602 not found`. `dsh_health` reports
 `surface.tier`, the served count, a `tools_sha256` and a `replacements` map
 (full-only name → the core door that owns the same verb).
 
+- **Native DSH tools** — `dsh_tools` lists what this session's agent can call
+  right now (`ctx.tools.getAll(agent)`: the session's own tool root, not a global
+  registry), and `dsh_tool_call` runs one through the host executor — pre-execute
+  policy, approvals, guards and output validation all still apply. A parked
+  approval is answered with `dsh_approve` as usual.
 - **Sessions** — create, list (with `query`/`state`/`updated_after` search),
   inspect (`dsh_get_task_status`, `detail=session` for messages), continue,
   cancel; `dsh_get_session` and `dsh_message_status` are `full`-only.
@@ -82,7 +94,7 @@ tiers assert are in `test/integration/frozen-wire.mjs`.
 | `logLevel` | `info` | bridge log verbosity |
 | `autoApproveEscalations` | `false` | grant every escalation ask instead of parking it (unattended mode; grants are logged at `warn`) |
 | `enabled` | `true` | master switch: off refuses all MCP traffic with 503 while `/status` stays reachable |
-| `surface` | `core` | `core` (15 tools, one door per intent) or `full` (22: aliases + diagnostics) |
+| `surface` | `core` | `core` (17 tools, one door per intent) or `full` (24: aliases + diagnostics) |
 
 The budget/behavior rows are **volatile**: edit them live under
 设置 → 内置插件 → "DSH 桥 (dot-mcp)" (the tab in the screenshot), written back
@@ -106,13 +118,16 @@ stay file-only by design — changing a listener always needs a restart.
 
 ## Verification tiers
 
+Measured on the DSH 0.3.0-rc.2 baseline: 334 unit tests green, and the packed
+release lane green against the real host (both integration lanes).
+
 | Tier | Command | What it proves |
 | --- | --- | --- |
-| Unit | `npm test` | 298 tests: synthetic contexts, isolated host-service fixtures |
-| Release | `npm run test:release` | packs this tree, installs the tarball + official `dsh@0.2.1-rc.5` into a throwaway dir, runs the CLI lane and the real-host lane |
+| Unit | `npm test` | 334 tests: synthetic contexts, isolated host-service fixtures |
+| Release | `npm run test:release` | packs this tree, installs the tarball + official `dsh@0.3.0-rc.2` into a throwaway dir, runs the CLI lane and the real-host lane |
 | Live | `BRIDGE_DSH_DIR=... npm run test:live` | boots a real harness checkout and asserts the served `core` vocabulary |
 | Probe | `npm run probe -- --expect-sha <sha>` | read-only live check: prints the artifact identity first, asserts the running code is the build you published |
-| Golden | `npm run test:golden` | drives all 22 frozen doors over the real wire against a living **`full`-surface** test instance (last measured: 87 pass · 0 fail, 22/22 happy path) |
+| Golden | `npm run test:golden` | drives all 24 frozen doors over the real wire against a living **`full`-surface** test instance (0.9.x last measured: 87 pass · 0 fail; the 1.0.0 native-tool doors are covered by the unit and release lanes) |
 
 ## License
 

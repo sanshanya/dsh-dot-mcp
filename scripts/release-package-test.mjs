@@ -57,12 +57,22 @@ try {
   assert.deepEqual(declared.filter((name) => !modules.includes(name)), [], 'compiled ghosts shipped in lib/types/');
   assert.deepEqual(modules.filter((name) => !compiled.includes(name)), [], 'source modules missing from the tarball');
   assert.deepEqual(modules.filter((name) => !declared.includes(name)), [], 'source modules missing from lib/types/');
-  const hostVersion = manifest.peerDependencies['@deepseek-ai/dsh-agent'];
+  // Peers are compatibility ranges (widened so a host bump cannot skip the whole
+  // bundle on an exact-version mismatch). The version the lane boots is the one
+  // we TEST against: the exact dev baseline.
+  const hostVersion = manifest.devDependencies['@deepseek-ai/dsh-agent'];
   assert.match(hostVersion, /^\d+\.\d+\.\d+-rc\.\d+$/);
   // A fresh Windows machine can need more than five minutes to fetch the full
   // official host graph. Keep the contract-test subprocess on the short limit.
+  // The integration lane mounts the real host stack (agent-loop, tools, the
+  // prompt, projections, ...). Since 0.3.0 those are rows of the profile bundle
+  // rather than transitive deps of the `dsh` CLI, so the fresh dir must be told
+  // to install them explicitly — our devDependencies are the tested set.
+  const testedHostPackages = Object.entries(manifest.devDependencies ?? {})
+    .filter(([name]) => name.startsWith('@deepseek-ai/'))
+    .map(([name, version]) => `${name}@${version}`);
   run([npmCli, 'install', '--prefix', temp, '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false',
-    join(temp, pack.filename), `@deepseek-ai/dsh@${hostVersion}`], temp, false, 600000);
+    join(temp, pack.filename), `@deepseek-ai/dsh@${hostVersion}`, ...testedHostPackages], temp, false, 600000);
   const installed = join(temp, 'node_modules', manifest.name);
   assert.equal(JSON.parse(readFileSync(join(installed, 'package.json'))).version, manifest.version);
   // Tests resolve both ../../lib and official dependencies from the installed

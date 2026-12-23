@@ -468,4 +468,35 @@ export function registerBridgeTools(server: McpServer, bridge: Bridge, surface: 
     },
     safe(async (args: { session_id: string }) => bridge.stopGoal(args.session_id)),
   );
+
+  server.registerTool(
+    'dsh_tools',
+    {
+      title: 'List the native DSH tools for a session',
+      description:
+        "List the native DSH tools this session's agent can call now (file, shell, web, plugin tools), " +
+        'with argument schemas. The set follows the session\'s tool root. Use before dsh_tool_call; ' +
+        'dsh_health reports only the bridge surface.',
+      inputSchema: z.object({ session_id: z.string().min(1) }),
+    },
+    safe(async (args: { session_id: string }) => bridge.listNativeTools(args.session_id)),
+  );
+
+  server.registerTool(
+    'dsh_tool_call',
+    {
+      title: 'Call a native DSH tool',
+      description:
+        'Run one native DSH tool in a live session through the host executor: approvals, guards and ' +
+        'output policy still apply. Arguments must match dsh_tools. A parked approval is answered with ' +
+        'dsh_approve.',
+      inputSchema: z.object({
+        session_id: z.string().min(1),
+        name: z.string().min(1).describe('Native tool name from dsh_tools'),
+        arguments: z.record(z.string(), z.unknown()).default({}).describe('Tool arguments object'),
+      }),
+    },
+    safe(async (args: { session_id: string; name: string; arguments: Record<string, unknown> }) =>
+      bridge.callNativeTool(args.session_id, args.name, args.arguments)),
+  );
 }

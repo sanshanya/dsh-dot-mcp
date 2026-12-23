@@ -1,5 +1,66 @@
 # Changelog
 
+## 1.0.0 — 2026-12-23
+
+The leap from DSH 0.2.1 to **0.3.0-rc.2**, in one release: new host architecture,
+a single compatibility declaration, and the native-tool door the open-source
+edition already shipped.
+
+### Added — native DSH tools
+- **`dsh_tools`** lists the tools this session's agent can call right now.
+  DSH 0.3 replaced the unscoped `resolve()/schemas()` pair with
+  `ctx.tools.getAll(scope)`: a preset, an execution host or a per-agent root can
+  show a different set than the global registry, so the bridge always passes the
+  session's live Agent. Reading the unscoped registry would advertise tools this
+  session cannot call.
+- **`dsh_tool_call`** runs one through `ctx.tools.execute()` — the host's own
+  executor, so pre-execute policy, approvals, guards and output validation still
+  apply unchanged. A denial is returned as an ordinary tool failure
+  (`is_error: true`), not a bridge exception. A parked approval is answered with
+  `dsh_approve`, as for any other write door.
+- `core` 15 → 17 doors, `full` 22 → 24. Budget re-frozen at 11,966 / 15,983
+  chars; the shift from 0.8.0 is 39.3% (was 45.6% at 15 doors) — capability
+  grew, prose did not. Largest tool 1,267 chars, longest description 253.
+
+### Changed — host baseline
+- Every `@deepseek-ai/dsh-*` dev baseline `0.2.2-rc.1` → `0.3.0-rc.2`;
+  cordis `4.1.0` → `4.2.1`; schemastery `~3.19.0` → `~3.20.0`; node `>=24.22.3`.
+- Compatibility is declared once, in **`engines.dsh: "^0.3.0-rc.2"`**. With that
+  field present DSH ignores every `@deepseek-ai/dsh-*` peerDependency; the old
+  peer ranges also made every npm install fail (npm's semver refuses to match
+  prerelease `0.3.0-rc.2` against `>=0.2.2-rc.1 <0.4.0-0`). The only peer left
+  is cordis.
+- Source changes for 0.3: none of the bridge's own API calls moved — the
+  compiler was clean. What moved was the test scaffold, which mounts the real
+  host stack: `@deepseek-ai/dsh-session` is no longer a plugin (it exports types
+  and `SessionId`), `ctx.sessions` comes from **`dsh-session-store`**, and that
+  store injects **`ctx.sessionData`** — so the lane now mounts
+  `dsh-session-data-persisted` and the session store, the same shape the profile
+  loads.
+
+### Fixed (found by the upgrade)
+- Approval tests (7) went red: `dsh-user-approval` requires `sessionProjections`,
+  which since 0.2.3-alpha.3 injects `sessionData` — the registry no longer holds
+  the state map itself. The lane now installs the real chain.
+- The model-switch-notice contract test crashed inside the **host's own**
+  `installModelSelection` (`"form" in message.source` on `undefined`): 0.3
+  requires every message to carry a producer source. Fixture fixed.
+- The release lane's integrated install now passes the tested host packages
+  explicitly: in 0.3 they are profile-bundle rows, not transitive dependencies of
+  the `dsh` CLI. It also boots the exact dev baseline (the peer is a range).
+- The pin test asserts the new contract: one exact dev baseline, `engines.dsh`
+  anchored on it, no DSH peers, cordis peer range admitting the dev pin.
+
+### Verified
+- `tsc --noEmit` clean on 0.3.0-rc.2 without touching bridge code.
+- **334 unit tests** green (+5 for the native-tool door: agent-scoped listing,
+  cold/absent session refusal, missing-tool-service code, execute() call shape,
+  denial and batch-failure handling).
+- Release lane green: `PACKED_RELEASE_OK dsh-dot-mcp@1.0.0: 73 files; DSH
+  0.3.0-rc.2` — the real-host lane (explicit setup, V3 read, cold resume,
+  question/approval, teardown) and the CLI lane, which asserts the exact served
+  `core` vocabulary.
+
 ## 0.9.3 — 2026-11-02
 
 Host baseline moved to DSH **0.2.1-rc.5**. The 0.9.2 tarball was refused by the

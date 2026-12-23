@@ -42,6 +42,8 @@ export const CORE_TOOL_NAMES: readonly string[] = [
   'dsh_stop_goal',
   'dsh_wait_goal',
   'dsh_wait_until_action_required',
+  'dsh_tools',
+  'dsh_tool_call',
 ];
 
 /**
@@ -83,6 +85,8 @@ export const ALL_TOOL_NAMES: readonly string[] = [
   'dsh_update_goal',
   'dsh_wait_goal',
   'dsh_stop_goal',
+  'dsh_tools',
+  'dsh_tool_call',
 ];
 
 /** True when `surface` exposes `name`. Unknown names are never visible. */

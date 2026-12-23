@@ -8,7 +8,9 @@ import { dirname, join } from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
 import Agents from '@deepseek-ai/dsh-agent';
 import AgentLoop from '@deepseek-ai/dsh-agent-loop';
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session';
+import { SessionId } from '@deepseek-ai/dsh-session';
+import SessionStore from '@deepseek-ai/dsh-session-store';
+import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted';
 // DSH 0.2.1-rc.2 dropped the default class export in favor of the loader row
 // convention ({ name, Config, apply }); ctx.plugin accepts a { apply } object
 // directly, so the namespace import mounts the same way the loader mounts it.
@@ -48,7 +50,8 @@ test('real DSH: explicit setup, V3 read/cold resume, question/approval and teard
   const log = { info() {}, warn() {}, error() {}, debug() {} };
   let handle;
   try {
-    for (const plugin of [Agents, Sessions, Projections, SystemPrompt, Tools, Llm, Questions, Approval, Goals]) {
+    await ctx.plugin(PersistedSessionData, {});
+    for (const plugin of [Agents, SessionStore, Projections, SystemPrompt, Tools, Llm, Questions, Approval, Goals]) {
       await ctx.plugin(plugin, {});
     }
     await ctx.plugin(Title, { fallbackMaxWords: 5, fallbackMaxBytes: 40, maxTitleBytes: 80 });
@@ -67,6 +70,17 @@ test('real DSH: explicit setup, V3 read/cold resume, question/approval and teard
     const { agent } = handle;
     bridge.adopt(agent.id);
     assert.equal((await bridge.getSession(agent.id)).status, 'idle');
+    // 1.0.0: the native tool door reads the 0.3 per-agent tool root. In this
+    // fixture Tools is mounted but no root is selected, so the host must answer
+    // with a named failure rather than a crash — and the bridge must pass the
+    // Agent (not the unscoped registry) to getAll().
+    try {
+      const listed = await bridge.listNativeTools(agent.id);
+      assert.equal(listed.session_id, agent.id);
+      assert.ok(listed.count >= 0);
+    } catch (error) {
+      assert.equal(error.code, 'TOOLS_UNAVAILABLE', `expected a named registry failure, got ${error.code}: ${error.message}`);
+    }
     const asking = ctx.userQuestions.ask({ agent, questions: [{ id: 'q', question: 'Continue?', options: [{ label: 'Yes' }] }] });
     await new Promise(resolve => setImmediate(resolve));
     const question = [...bridge['relays'].questions.values()][0];

@@ -44,12 +44,12 @@ function stubBridge({ goalService } = {}) {
 test('surface: core is the default and serves one door per intent', () => {
   assert.deepEqual(names(), [...CORE_TOOL_NAMES].sort());
   assert.deepEqual(names('core'), [...CORE_TOOL_NAMES].sort());
-  assert.equal(names().length, 15);
+  assert.equal(names().length, CORE_TOOL_NAMES.length);
 });
 
 test('surface: full serves every frozen name', () => {
   assert.deepEqual(names('full'), [...FROZEN_TOOL_NAMES].sort());
-  assert.equal(names('full').length, 22);
+  assert.equal(names('full').length, FROZEN_TOOL_NAMES.length);
 });
 
 test('surface: core and full differ by exactly the documented doors', () => {
@@ -94,11 +94,14 @@ test('F1 budget ratchet: the served vocabulary stays inside its measured budget'
   }
 });
 
-test('F1 budget ratchet: core is at least 40% cheaper than the 0.8.0 surface', async () => {
+test('F1 budget ratchet: core is at least 35% cheaper than the 0.8.0 surface', async () => {
+  // 0.9.0 reached 45.6% by serving 15 doors. 1.0.0 re-froze the ratchet to 17
+  // doors because it added the native-tool pair (dsh_tools + dsh_tool_call =
+  // 1,240 chars) — capability grew, prose did not. 1 - 11,966/19,725 = 39.3%.
   const budget = loadBudget();
   const core = await measureStatic('core');
   const shrink = 1 - core.total / budget.baseline_0_8_0;
-  assert.ok(shrink >= 0.4, `core only shrank ${(shrink * 100).toFixed(1)}% against 0.8.0`);
+  assert.ok(shrink >= 0.35, `core only shrank ${(shrink * 100).toFixed(1)}% against 0.8.0`);
 });
 
 test('F5: no core-visible text points at a door that core does not serve', () => {
@@ -125,9 +128,9 @@ test('health reports the surface it was built for, with a name hash', async () =
   const core = await stubBridge().health('core');
   const full = await stubBridge().health('full');
   assert.equal(core.surface.tier, 'core');
-  assert.equal(core.surface.tool_count, 15);
+  assert.equal(core.surface.tool_count, CORE_TOOL_NAMES.length);
   assert.equal(full.surface.tier, 'full');
-  assert.equal(full.surface.tool_count, 22);
+  assert.equal(full.surface.tool_count, FROZEN_TOOL_NAMES.length);
   assert.match(core.surface.tools_sha256, /^[0-9a-f]{16}$/);
   assert.notEqual(core.surface.tools_sha256, full.surface.tools_sha256);
   // The migration map ships as data so a client can translate without guessing.

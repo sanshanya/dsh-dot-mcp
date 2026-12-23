@@ -14,7 +14,7 @@ function makeRegistry(workspaces) {
 const MIX = { id: 'ws-1', title: 'mix_workspace', path: 'D:\\Agent\\agent_workplace\\mix_workspace', createdAt: 'x', updatedAt: 'x', sessionIds: [] };
 const OTHER = { id: 'ws-2', title: 'other', path: 'D:\\Other\\place', createdAt: 'x', updatedAt: 'x', sessionIds: [] };
 
-function makeBridge({ registry, agents, sessions, persistence, on, userQuestions, title, goals } = {}) {
+function makeBridge({ registry, agents, sessions, persistence, on, userQuestions, title, goals, tools } = {}) {
   const services = {
     workspaceRegistry: registry,
     agents: agents ?? { get: () => undefined, list: () => [] },
@@ -22,6 +22,7 @@ function makeBridge({ registry, agents, sessions, persistence, on, userQuestions
     sessionPersistence: persistence ?? { list: async () => [] },
     agentDefaultModel: { currentSelection: () => ({ provider: 'p', model: 'm' }) },
     goals: goals ?? makeGoalsService(),
+    tools,
   };
   const ctx = {
     get: (key) => services[key],
@@ -595,12 +596,12 @@ function settle(agent) {
   agent.inbox.nextTurn = [];
 }
 
-test('MCP surface exposes 22 dsh_* tools (22 = 21 frozen names + dsh_message_status, v0.8.0)', async () => {
+test('MCP surface exposes every dsh_* door (24 in 1.0.0: 17 core + 7 full-only)', async () => {
   const src = await import('node:fs');
   // The declaration table owns the count; `mcp.ts` only builds the server now.
   const text = src.readFileSync(new URL('../../src/tools.ts', import.meta.url), 'utf8');
   const count = [...text.matchAll(/server\.registerTool\(/g)].length;
-  assert.equal(count, 22);
+  assert.equal(count, 24);
   const surface = src.readFileSync(new URL('../../src/mcp.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(surface, /server\.registerTool\(/, 'declarations belong in tools.ts');
   assert.match(text, /dsh_update_goal/);
@@ -834,4 +835,111 @@ test('P1: next names the blocker instead of leaving a queued-but-idle snapshot a
   const done = await bridge.getTaskStatus(started.session_id);
   assert.equal(done.next.waiting_on, 'nothing');
   assert.equal(done.next.recommendation, 'done');
+});
+
+// ── native DSH tools (1.0.0, DSH 0.3 root registry) ────────────────────────
+
+test('native tools: the list is the agent-scoped root, not the global registry', async () => {
+  const seen = [];
+  const tools = {
+    getAll: (agent) => {
+      seen.push(agent?.id ?? null);
+      return [
+        { name: 'bash', description: 'Run a shell command', parameters: { type: 'object', properties: {} } },
+        { name: 'deep_tool', description: 'deferred', parameters: { type: 'object' }, deferLoading: true },
+      ];
+    },
+  };
+  const { bridge, agents } = makeStatefulBridge();
+  const originalGet = bridge.ctx.get;
+  bridge.ctx.get = (key) => (key === 'tools' ? tools : originalGet(key));
+  const created = await bridge.createSession('ws-1', 'native');
+  const out = await bridge.listNativeTools(created.session_id);
+  assert.deepEqual(seen, [created.session_id], 'getAll(scope) must receive the live agent — a preset root can differ');
+  assert.equal(out.count, 2);
+  assert.deepEqual(out.tools[0], { name: 'bash', description: 'Run a shell command', parameters: { type: 'object', properties: {} } });
+  assert.equal(out.tools[1].defer_loading, true);
+  assert.equal(agents.size, 1);
+});
+
+test('native tools: cold and absent sessions never invoke the registry', async () => {
+  let called = 0;
+  const tools = { getAll: () => { called += 1; return []; } };
+  const bridge = makeBridge({ tools });
+  await assert.rejects(() => bridge.listNativeTools('nsession-missing'), (error) => {
+    assert.equal(error.code, 'SESSION_NOT_LIVE');
+    return true;
+  });
+  assert.equal(called, 0, 'a session that is not live must not read a tool root');
+});
+
+test('native tools: no tool service is a named capability failure, not an INTERNAL crash', async () => {
+  const { bridge } = makeStatefulBridge();
+  const created = await bridge.createSession('ws-1', 'no-tools');
+  await assert.rejects(() => bridge.listNativeTools(created.session_id), (error) => {
+    assert.equal(error.code, 'TOOLS_UNAVAILABLE');
+    return true;
+  });
+});
+
+test('native tools: call goes through execute() with the host call shape', async () => {
+  const batches = [];
+  const tools = {
+    getAll: () => [],
+    execute: async (input) => {
+      batches.push(input);
+      return {
+        results: [{ callId: input.calls[0].id, result: { isError: false, value: { ok: true }, content: [{ type: 'text', text: 'ok' }] } }],
+        additionalContexts: [],
+        concluded: false,
+      };
+    },
+  };
+  const { bridge, agents } = makeStatefulBridge();
+  const originalGet = bridge.ctx.get;
+  bridge.ctx.get = (key) => (key === 'tools' ? tools : originalGet(key));
+  const created = await bridge.createSession('ws-1', 'call');
+  const out = await bridge.callNativeTool(created.session_id, 'bash', { command: 'ls' });
+  assert.equal(batches.length, 1);
+  const batch = batches[0];
+  assert.equal(batch.agent, agents.get(created.session_id), 'the Agent supplies scope and execution context');
+  assert.equal(batch.calls.length, 1);
+  assert.equal(batch.calls[0].type, 'tool-call');
+  assert.equal(batch.calls[0].name, 'bash');
+  assert.equal(batch.calls[0].arguments, JSON.stringify({ command: 'ls' }));
+  assert.equal(typeof batch.calls[0].id, 'string');
+  assert.ok(batch.signal instanceof AbortSignal);
+  assert.equal(out.is_error, false);
+  assert.deepEqual(out.value, { ok: true });
+  assert.equal(out.concluded, false);
+});
+
+test('native tools: a denial is an ordinary tool failure, and a thrown batch is a bridge error', async () => {
+  const denied = {
+    getAll: () => [],
+    execute: async (input) => ({
+      results: [{ callId: input.calls[0].id, result: { isError: true, error: { code: 'DENIED', message: 'not allowed' }, content: [] } }],
+      additionalContexts: [], concluded: false,
+    }),
+  };
+  {
+    const bridge = makeBridge({ tools: denied });
+    const agent = makeLiveAgent('session-denied', MIX.path);
+    bridge.ctx.agents.get = () => agent;
+    bridge.ctx.agents.list = () => [agent];
+    const out = await bridge.callNativeTool('session-denied', 'bash', {});
+    assert.equal(out.is_error, true);
+    assert.deepEqual(out.error, { code: 'DENIED', message: 'not allowed' });
+  }
+  {
+    const boom = { getAll: () => [], execute: async () => { throw new Error('registry unloaded'); } };
+    const { bridge } = makeStatefulBridge();
+    const created = await bridge.createSession('ws-1', 'boom');
+    const originalGet = bridge.ctx.get;
+    bridge.ctx.get = (key) => (key === 'tools' ? boom : originalGet(key));
+    await assert.rejects(() => bridge.callNativeTool(created.session_id, 'bash', {}), (error) => {
+      assert.equal(error.code, 'TOOL_EXECUTION_FAILED');
+      return true;
+    });
+  }
 });

@@ -11,13 +11,23 @@ test('fallback model matches the official latest base profile', () => {
   assert.deepEqual(bridge.agentOptions(), { provider: 'deepseek-official', model: 'deepseek-flash' });
 });
 
+test('agent options follow current defaults including reasoning effort', () => {
+  let selected = { provider: 'p1', model: 'm1', reasoningEffort: 'high' };
+  const defaults = { currentSelection: () => selected };
+  const bridge = new Bridge({ get: key => key === 'agentDefaultModel' ? defaults : undefined }, {}, log);
+  const options = bridge.agentOptions();
+  assert.deepEqual({ ...options }, selected);
+  selected = { provider: 'p2', model: 'm2', reasoningEffort: 'low' };
+  assert.deepEqual({ ...options }, selected, 'unselected sessions must follow default changes');
+});
+
 test('headless overlay only adds workspace, inheriting storage from latest base', () => {
   const overlay = readFileSync(new URL('../../cordis.headless.patch.yml', import.meta.url), 'utf8');
   assert.deepEqual([...overlay.matchAll(/^\s+- id:\s+(\S+)/gm)].map(match => match[1]), ['workspace']);
 });
 
 for (const withPreset of [false, true]) {
-  test(`setup uses the explicit Agent, not removed ctx.agent (preset=${withPreset})`, async () => {
+  test(`setup installs the host model-switch notice without overriding routing (preset=${withPreset})`, async () => {
     const ctx = new Context();
     const mounted = [];
     if (withPreset) ctx.provide('agentPresets', {
@@ -31,10 +41,17 @@ for (const withPreset of [false, true]) {
       const composition = await bridge.composeSetupFor(undefined);
       assert.equal(ctx.agent, undefined);
       await composition.setup(ctx, agent);
-      const assembly = await ctx.waterfall('system-prompt/assemble', {}, {}, async () => ({ variables: {} }));
-      assert.equal(assembly.variables.model, logged.model);
-      const request = await ctx.waterfall('agent/request', {}, async () => ({ provider: 'wrong', model: 'wrong' }));
-      assert.deepEqual(request, logged);
+      // 0.3: every message carries a producer source, and the host's model-switch
+      // notice looks for a `snapshot` source (`"form" in message.source`) — a
+      // bare {role, content} fixture crashes the host's own pre-step listener.
+      const message = { role: 'user', content: [{ type: 'text', text: 'continue' }], source: { kind: 'user' } };
+      const decision = await ctx.waterfall('agent/pre-step', {
+        agent, messages: [message], signal: new AbortController().signal,
+        step: 1, modelSelection: { provider: 'new-provider', model: 'new-model' },
+      }, async () => ({ kind: 'continue', messages: [message] }));
+      assert.equal(decision.messages.length, 2);
+      assert.match(decision.messages[1].content[0].text, /model changed/);
+      assert.match(decision.messages[1].content[0].text, /new-model/);
       assert.deepEqual(mounted, withPreset ? ['test-preset'] : []);
     } finally { await ctx.fiber.dispose(); }
   });

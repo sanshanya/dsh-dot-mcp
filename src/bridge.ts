@@ -10,7 +10,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Context } from '@deepseek-ai/cordis';
-import type { Agent, AgentOptions, AgentSetup, ModelSelection } from '@deepseek-ai/dsh-agent';
+import type { Agent, AgentOptions, AgentSetup } from '@deepseek-ai/dsh-agent';
+import type { ToolsService } from '@deepseek-ai/dsh-tools';
 import { installModelSelection } from '@deepseek-ai/dsh-agent';
 import { agentPresetProjectionDefinition } from '@deepseek-ai/dsh-agent-preset-registry';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
@@ -417,36 +418,15 @@ export class Bridge {
   private agentOptions(): AgentOptions {
     const defaults = this.ctx.get('agentDefaultModel');
     if (defaults !== undefined) {
-      const selection = defaults.currentSelection();
-      return { provider: selection.provider, model: selection.model };
+      // Match the host: unselected sessions follow live defaults, including
+      // reasoning effort. AgentModel owns persisted selection precedence.
+      return {
+        get provider() { return defaults.currentSelection().provider; },
+        get model() { return defaults.currentSelection().model; },
+        get reasoningEffort() { return defaults.currentSelection().reasoningEffort; },
+      };
     }
     return { provider: 'deepseek-official', model: 'deepseek-flash' };
-  }
-
-  /** Agent-scoped model selection with log-derived fallback for resumes. */
-  private installSelection(agentCtx: Context, agent: Agent): void {
-    const defaults = this.ctx.get('agentDefaultModel');
-    let picked: ModelSelection | undefined;
-    const selection: { current: ModelSelection; assembled: ModelSelection | undefined } = {
-      get current() {
-        if (picked !== undefined) return picked;
-        const logged = agent.session.requestHeader()?.config;
-        if (logged !== undefined) {
-          return {
-            provider: logged.provider,
-            model: logged.model,
-            ...(logged.reasoningEffort !== undefined ? { reasoningEffort: logged.reasoningEffort } : {}),
-          };
-        }
-        if (defaults !== undefined) return defaults.currentSelection();
-        return { provider: 'deepseek-official', model: 'deepseek-flash' };
-      },
-      set current(next) {
-        picked = next;
-      },
-      assembled: undefined,
-    };
-    installModelSelection(agentCtx, selection);
   }
 
   /** Compose the preset+selection setup used at agent creation/resume. */
@@ -457,16 +437,16 @@ export class Bridge {
     const presets = this.ctx.get('agentPresets');
     if (presets === undefined) {
       return {
-        setup: (agentCtx, agent) => {
-          this.installSelection(agentCtx, agent);
+        setup: (agentCtx) => {
+          installModelSelection(agentCtx);
         },
       };
     }
     const resolvedId = presetId ?? (await presets.resolve(undefined)).id;
     return {
       agentPreset: resolvedId,
-      setup: async (agentCtx, agent) => {
-        this.installSelection(agentCtx, agent);
+      setup: async (agentCtx) => {
+        installModelSelection(agentCtx);
         await presets.mount(agentCtx, resolvedId);
       },
     };
@@ -672,6 +652,109 @@ export class Bridge {
             }),
         ...(freshness.reason === undefined ? {} : { reason: freshness.reason }),
       },
+    };
+  }
+
+  // ── native DSH tools (0.3 root registry) ────────────────────────────────
+
+  private toolsService(): ToolsService {
+    const tools = this.ctx.get('tools') as ToolsService | undefined;
+    if (tools === undefined) {
+      throw new BridgeError('TOOLS_UNAVAILABLE', 'no tool registry is mounted in this profile');
+    }
+    return tools;
+  }
+
+  private liveAgentFor(sessionId: string): Agent {
+    const agent = this.ctx.agents.get(SessionId(sessionId));
+    if (agent === undefined) {
+      throw new BridgeError('SESSION_NOT_LIVE',
+        `session ${sessionId} is not live; native tools are enumerated for a live agent (use dsh_create_session or dsh_send_message first)`);
+    }
+    return agent;
+  }
+
+  /**
+   * The entries of the tool root this session's Agent selects.
+   *
+   * 0.3 replaced the unscoped `resolve()/schemas()` pair with `getAll(scope)`:
+   * a preset, an execution host or a per-agent root can show a different set
+   * than the unscoped registry, so the agent is ALWAYS passed. Reading the
+   * unscoped registry would list tools this session cannot call.
+   */
+  async listNativeTools(sessionId: string): Promise<{
+    session_id: string;
+    count: number;
+    tools: { name: string; description: string; parameters: Record<string, unknown>; defer_loading?: true }[];
+  }> {
+    const tools = this.toolsService();
+    const agent = this.liveAgentFor(sessionId);
+    let entries: ReturnType<ToolsService['getAll']>;
+    try {
+      entries = tools.getAll(agent);
+    } catch (error) {
+      throw new BridgeError('TOOLS_UNAVAILABLE', error instanceof Error ? error.message : String(error));
+    }
+    return {
+      session_id: sessionId,
+      count: entries.length,
+      tools: entries.map(({ name, description, parameters, deferLoading }) => ({
+        name,
+        description,
+        parameters,
+        ...(deferLoading === true ? { defer_loading: true as const } : {}),
+      })),
+    };
+  }
+
+  /**
+   * Run one native DSH tool through the host's own executor: pre-execute
+   * policy, approval, guards and output validation all apply unchanged. A
+   * `no` permission decision or a parked approval that the client rejects comes
+   * back as an ordinary tool failure in `error`, never as a bridge exception.
+   */
+  async callNativeTool(
+    sessionId: string,
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<{
+    session_id: string;
+    name: string;
+    is_error: boolean;
+    content?: unknown[];
+    value?: unknown;
+    error?: unknown;
+    concluded: boolean;
+  }> {
+    const tools = this.toolsService();
+    const agent = this.liveAgentFor(sessionId);
+    const call = {
+      type: 'tool-call' as const,
+      id: randomUUID() as unknown as Parameters<ToolsService['execute']>[0]['calls'][number]['id'],
+      name,
+      arguments: JSON.stringify(args),
+    };
+    let batch;
+    try {
+      batch = await tools.execute({
+        calls: [call],
+        agent,
+        signal: new AbortController().signal,
+      });
+    } catch (error) {
+      throw new BridgeError('TOOL_EXECUTION_FAILED', error instanceof Error ? error.message : String(error));
+    }
+    const outcome = batch.results[0]?.result as
+      | { isError: false; value?: unknown; content?: unknown[] }
+      | { isError: true; error?: unknown; content?: unknown[] }
+      | undefined;
+    return {
+      session_id: sessionId,
+      name,
+      is_error: outcome?.isError === true,
+      ...(outcome === undefined ? {} : { content: outcome.content ?? [] }),
+      ...(outcome === undefined ? {} : outcome.isError ? { error: outcome.error ?? null } : { value: outcome.value ?? null }),
+      concluded: batch.concluded === true,
     };
   }
 

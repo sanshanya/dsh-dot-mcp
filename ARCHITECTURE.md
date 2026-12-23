@@ -13,10 +13,10 @@ disagree, the code is right (the last section says what that cost once).
 ## Shape
 
 ```
-MCP clients ────── 15 core / 22 full ──▶ mcp.ts        the server object (22)
+MCP clients ────── 17 core / 24 full ──▶ mcp.ts        the server object (24)
                                           │
                                           ▼
-                                       tools.ts       the 22 declarations + zod (556)
+                                       tools.ts       the 24 declarations + zod (590)
                                           │  safe() from mcp-result.ts (47)
                                           ▼
                                      bridge.ts        the facade the tools map onto:
@@ -60,7 +60,7 @@ copy).
 
 | Module | Owns | Depends on |
 | --- | --- | --- |
-| `tools.ts` | the 22 tool declarations, their zod schemas, and the one Bridge verb each maps onto. One table split by surface (`core` 15 / `full` 22), no state: the wire contract's source side | `bridge`, `mcp-result`, `shared/surface` |
+| `tools.ts` | the 24 tool declarations, their zod schemas, and the one Bridge verb each maps onto. One table split by surface (`core` 17 / `full` 24), no state: the wire contract's source side | `bridge`, `mcp-result`, `shared/surface` |
 | `mcp-result.ts` | the MCP result convention: one JSON text block per success, `{error:{code,message}}` + `isError` per failure | `errors` |
 | `mcp.ts` | the `McpServer` object ChatGPT connects to; no declarations, no handlers | `tools`, `version` |
 | `bridge.ts` | the facade: session lifecycle, status/result views, the native-goal verbs, the workspace boundary, request-id replay, and the four thin forwarders (two wait verbs to the wait plane, `dsh_approve`/`dsh_answer_question` to the relay) | everything below |
@@ -283,6 +283,18 @@ deliberate write.
 
 ## Host seams and what happens without them
 
+The current compatibility baseline is **DSH 0.3.0-rc.2**, upgraded from
+**0.2.2-rc.1**, with **cordis 4.2.1** and **schemastery 3.20.1**. Compatibility
+is declared once in `engines.dsh` (`^0.3.0-rc.2`); DSH ignores `@deepseek-ai/dsh-*`
+peers when that field is present. Host seams since 0.3: `ctx.sessions` comes from
+`dsh-session-store`, which injects `ctx.sessionData`; the new native-tool door
+reads `ctx.tools.getAll(agent)` (the session's own root, never the unscoped
+registry) and runs through `ctx.tools.execute()`.
+Agent composition uses the host's single-argument
+`installModelSelection(agent)` API. The `AgentOptions` passed to agent creation
+provide dynamic getters for `provider`, `model`, and `reasoningEffort`, so
+selection is read when needed rather than captured once during composition.
+
 | Seam | Used for | Missing ⇒ |
 | --- | --- | --- |
 | `ctx.agents` / `ctx.sessions` | every session operation | plugin cannot start (declared in `inject`) |
@@ -317,7 +329,7 @@ Approvals/questions: `APPROVAL_NOT_FOUND`, `APPROVAL_SESSION_MISMATCH`,
 Codes are asserted by name in the unit and real-boundary lanes; they are part
 of the wire contract, not prose.
 
-## Wire contract (frozen at 22 tools)
+## Wire contract (frozen at 24 tools)
 
 Sessions (5): `create_session, list_sessions, get_session, send_message,
 cancel_task`. Goals (7): `create_goal, revise_goal, pause_goal, resume_goal,
@@ -329,17 +341,24 @@ list_workspaces, credential_status`.
 Renaming any of them breaks the deployed ChatGPT actions config. The literal
 list lives in exactly one place — `test/integration/frozen-wire.mjs` — and both
 real-boundary lanes assert set-equality against it (never against `src/`, which
-could drift with the code under test). These 22 are the whole wire; a deployment
-serves 15 of them on `core` (the default) or all 22 on `full`, and an action
+could drift with the code under test). These 24 are the whole wire; a deployment
+serves 17 of them on `core` (the default) or all 24 on `full`, and an action
 config naming anything outside the served set fails at call time with `not found`.
 
 ## Verification
 
+On 2026-11-06, the DSH 0.2.2-rc.1 baseline passed 329/329 unit tests,
+server/client typechecking, the packed-release lane (2/2; 73 files), and the
+checkout live lane (1/1; core listing, health, and missing-session error). No production
+GUI was restarted. Real-provider Golden was not rerun for this baseline.
+The table below retains older measurements for historical context; they are
+not additional evidence for the new baseline.
+
 | Tier | Command | Proves | Last measured |
 | --- | --- | --- | --- |
 | Unit | `npm test` | 294 tests over synthetic contexts and isolated host-service fixtures | 294/294 |
-| Release | `npm run test:release` | packs this tree, installs the tarball + official `dsh@0.2.1-rc.2` into a throwaway dir, asserts one compiled artifact per source module (no `lib/` ghosts), runs the two real-boundary lanes there | 2/2, 68 files |
-| Live | `BRIDGE_DSH_DIR=… npm run test:live` | boots a real harness checkout in a throwaway profile on a probed free port (never the shipped 3456) and asserts the served vocabulary | 1/1, 22 tools |
+| Release | `npm run test:release` | packs this tree, installs the tarball + official `dsh@0.3.0-rc.2` into a throwaway dir, asserts one compiled artifact per source module (no `lib/` ghosts), runs the two real-boundary lanes there | 2/2, 68 files |
+| Live | `BRIDGE_DSH_DIR=… npm run test:live` | boots a real harness checkout in a throwaway profile on a probed free port (never the shipped 3456) and asserts the served vocabulary | 1/1, 17 tools |
 | Golden | `npm run test:golden` | drives a RUNNING instance over MCP: real model turns, both relays, the goal lifecycle, the fail-closed edges — and fails if any frozen tool was never invoked | 87 pass · 0 fail · 0 skip (22/22 happy); 70 · 0 · 1 with `autoApproveEscalations` on |
 
 The golden lane's coverage ledger is what keeps "all 22 tools are covered" a
